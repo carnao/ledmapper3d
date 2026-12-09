@@ -93,7 +93,7 @@ code{background:#0e1014;padding:1px 5px;border-radius:5px;font-size:13px;overflo
 <section>
 <h2>Come aprirla sul telefono</h2>
 <details><summary>Metodo consigliato: dalla memoria di WLED</summary><ol>
-<li>Da PC apri <code>http://IP-WLED/edit</code> e carica questo file (<code>ledmapper.htm</code>).</li>
+<li>Scarica <a href="ledmapper.htm" download style="color:var(--acc)">ledmapper.htm</a>, poi apri <code>http://IP-WLED/edit</code> e caricalo (funziona anche dal telefono).</li>
 <li>Sul telefono, in Chrome apri <code>chrome://flags/#unsafely-treat-insecure-origin-as-secure</code>, aggiungi <code>http://IP-WLED</code>, attiva e riavvia Chrome (serve perché la fotocamera funziona solo su pagine "sicure").</li>
 <li>Apri <code>http://IP-WLED/ledmapper.htm</code>: l'indirizzo di WLED viene compilato da solo.</li></ol></details>
 <details><summary>Alternativa: pagina HTTPS (es. GitHub Pages)</summary><ul>
@@ -676,8 +676,15 @@ async function connect() {
     prior = st;
     wst(`Connesso a ${info.name} (WLED ${info.ver}) · segmento ${segId()}: ${len} LED`, 'ok'); save(); return true;
   } catch (e) {
-    const hint = S.cross && location.protocol === 'https:' ? ' Da una pagina HTTPS serve Chrome recente con il permesso "rete locale"; altrimenti apri l\'app dalla memoria di WLED.' : '';
-    wst('Connessione non riuscita (' + (e.name === 'AbortError' ? 'timeout' : e.message) + ').' + hint, 'bad'); return false;
+    let msg = 'Connessione non riuscita (' + (e.name === 'AbortError' ? 'timeout' : e.message) + ').';
+    if (S.cross && location.protocol === 'https:') {
+      let reach = false;
+      try { await fetch(S.base + '/json/info', { mode: 'no-cors', cache: 'no-store', targetAddressSpace: 'local' }); reach = true; } catch (e2) { }
+      msg += reach
+        ? ' WLED risponde ma il browser non lascia leggere la risposta: aggiorna WLED o apri l\'app dalla memoria di WLED.'
+        : ' Il browser blocca le chiamate da una pagina HTTPS verso un indirizzo HTTP locale (su Android Chrome succede spesso). Apri l\'app dalla memoria di WLED: istruzioni in fondo alla pagina.';
+    } else msg += ' Controlla l\'IP e che telefono e WLED siano sulla stessa rete.';
+    wst(msg, 'bad'); return false;
   }
 }
 async function restore() {
