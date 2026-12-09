@@ -56,6 +56,10 @@ Map3D m3d;
 inline uint32_t dim(uint32_t c, uint8_t b) {
   return RGBW32((R(c) * b) >> 8, (G(c) * b) >> 8, (B(c) * b) >> 8, (W(c) * b) >> 8);
 }
+// funzioni proprie: nel ramo main di WLED le funzioni matematiche di FastLED non ci sono più
+inline uint8_t s8(uint8_t x) { return (uint8_t)(127.5f + 127.5f * sinf(x * (TWO_PI / 256.0f))); }
+inline uint8_t qadd(uint8_t a, uint8_t b) { const int v = a + b; return v > 255 ? 255 : v; }
+inline uint8_t sc8(uint8_t a, uint8_t b) { return (uint16_t(a) * b) >> 8; }
 inline uint32_t pal(uint8_t i, uint8_t b = 255) {
   return dim(SEGMENT.color_from_palette(i, false, true, 0), b);
 }
@@ -124,7 +128,7 @@ uint16_t fx_spheres() {
   render3D([&](uint8_t x, uint8_t y, uint8_t z) -> uint32_t {
     const float d = sqrtf((x - cx) * (x - cx) + (y - cy) * (y - cy) + (z - cz) * (z - cz));
     const uint8_t w = (uint8_t)((int)(d * freq) - ph);
-    return pal(w + (uint8_t)(int)(d / 2), sin8(w));
+    return pal(w + (uint8_t)(int)(d / 2), s8(w));
   });
   return FRAMETIME;
 }
@@ -137,7 +141,7 @@ uint16_t fx_noise() {
   const uint16_t drift = t / 4;
   render3D([&](uint8_t x, uint8_t y, uint8_t z) -> uint32_t {
     const uint8_t v = inoise8(x * scale + drift, y * scale, z * scale + t);
-    const uint8_t b = SEGMENT.check1 ? qadd8(scale8(v, v), 16) : 255;
+    const uint8_t b = SEGMENT.check1 ? qadd(sc8(v, v), 16) : 255;
     return pal(v * 2, b);
   });
   return FRAMETIME;
@@ -152,7 +156,7 @@ uint16_t fx_spin() {
   render3D([&](uint8_t x, uint8_t y, uint8_t z) -> uint32_t {
     const float a = atan2f(z - 127.5f, x - 127.5f);  // -PI..PI
     const uint8_t idx = (uint8_t)((int)(a * (256.0f / TWO_PI)) * arms + (y * twist) / 64 + t);
-    return SEGMENT.check1 ? pal(idx, sin8(idx)) : pal(idx);
+    return SEGMENT.check1 ? pal(idx, s8(idx)) : pal(idx);
   });
   return FRAMETIME;
 }
