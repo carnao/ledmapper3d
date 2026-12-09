@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101216">
+<title>LED Mapper 3D</title>
+<style>
+:root{--bg:#101216;--card:#191c22;--line:#2a2f38;--ink:#e9ecf1;--dim:#9aa3b2;--acc:#ff7a4d;--ok:#59d38c;--bad:#ff5d6c}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding-bottom:40px}
+header{padding:18px 16px 8px}h1{font-size:24px;margin:0;line-height:1.1}header p{margin:4px 0 0;color:var(--dim);font-size:14px}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;margin:12px;padding:14px}
+h2{font-size:17px;margin:0 0 10px;display:flex;align-items:center;gap:8px}h2 b{background:var(--acc);color:#111;border-radius:50%;width:24px;height:24px;display:inline-grid;place-items:center;font-size:13px;flex:none}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+label{display:block;font-size:13px;color:var(--dim)}
+input,select{width:100%;font:16px system-ui,sans-serif;background:#0e1014;color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:9px 10px;margin-top:3px}
+input[type=range]{padding:0;accent-color:var(--acc)}
+button{font:600 15px system-ui,sans-serif;min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:#232833;color:var(--ink);cursor:pointer}
+button.p{background:var(--acc);border-color:var(--acc);color:#141414}button:disabled{opacity:.45}
+button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center}
+.st{font-size:14px;color:var(--dim);margin-top:8px}.st.ok{color:var(--ok)}.st.bad{color:var(--bad)}
+.cam{position:relative;background:#000;border-radius:10px;overflow:hidden;margin-top:6px}
+.cam video{display:block;width:100%;height:auto}.cam canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.cam .ph{padding:40px 16px;text-align:center;color:var(--dim);font-size:14px}
+.bar{height:8px;background:#0e1014;border-radius:9px;overflow:hidden;margin-top:10px}.bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .2s}
+.views{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px;margin-top:10px}
+.v{background:#0e1014;border:1px solid var(--line);border-radius:10px;overflow:hidden;font-size:13px}.v img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;background:#000}
+.v div{display:flex;justify-content:space-between;align-items:center;padding:4px 4px 4px 8px;gap:4px}.v button{min-height:34px;padding:0 10px;font-size:13px}
+pre{background:#0e1014;border-radius:9px;padding:10px;font-size:12px;max-height:160px;overflow:auto;white-space:pre-wrap;margin:10px 0 0;color:var(--dim)}
+.view3d{position:relative;height:min(70vh,520px);background:radial-gradient(circle at 50% 40%,#1d222b,#0c0e12);border-radius:10px;margin-top:6px;touch-action:none}
+.view3d canvas{position:absolute;inset:0;width:100%;height:100%}
+.info{font-size:14px;margin-top:8px;min-height:22px}
+details{margin-top:6px}summary{cursor:pointer;color:var(--acc);font-weight:600;min-height:32px}
+details ol,details ul{padding-left:20px;margin:6px 0;color:var(--dim);font-size:14px}
+code{background:#0e1014;padding:1px 5px;border-radius:5px;font-size:13px;overflow-wrap:anywhere}
+.warn{background:#3a2216;border:1px solid #7a3d22;color:#ffd7c4;border-radius:10px;padding:10px 12px;font-size:14px;margin:12px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header><h1>LED Mapper 3D</h1><p>Mappatura 3D dei LED WLED con la fotocamera del telefono, sullo stile di marimapper.</p></header>
+<div id="secwarn" class="warn" hidden></div>
+
+<section>
+<h2><b>1</b>WLED</h2>
+<div class="grid">
+<label>Indirizzo<input id="ip" placeholder="192.168.1.50" inputmode="url" autocomplete="off"></label>
+<label>Segmento<input id="seg" type="number" min="0" value="0"></label>
+<label>Numero LED<input id="leds" type="number" min="1" value="0"></label>
+</div>
+<div class="row"><button class="p" id="bConn">Connetti</button><button id="bAll">Accendi tutti</button><button id="bRestore">Ripristina WLED</button></div>
+<div class="st" id="wst">Non connesso.</div>
+<details><summary>Impostazioni di scansione</summary>
+<div class="grid" style="margin-top:8px">
+<label>Luminosità LED <span id="briV"></span><input id="bri" type="range" min="5" max="255" value="120"></label>
+<label>Attesa per LED (ms)<input id="delay" type="number" min="0" value="90"></label>
+<label>Soglia rilevamento<input id="thr" type="number" min="5" max="200" value="45"></label>
+<label>Campo visivo lato lungo (°)<input id="fov" type="number" min="30" max="120" value="66"></label>
+</div></details>
+</section>
+
+<section>
+<h2><b>2</b>Fotocamera</h2>
+<div class="cam" id="camBox"><div class="ph" id="camPh">Fotocamera spenta</div><video id="vid" playsinline muted hidden></video><canvas id="ov"></canvas></div>
+<div class="row"><button class="p" id="bCam">Avvia fotocamera</button></div>
+<div id="expBox" hidden style="margin-top:8px"><label>Esposizione <span id="expV"></span><input id="exp" type="range" min="0" max="1000" value="300"></label></div>
+<div class="st" id="cst">Tieni il telefono fermo (meglio su un treppiede) e abbassa la luce nella stanza.</div>
+</section>
+
+<section>
+<h2><b>3</b>Scansioni</h2>
+<div class="row"><button class="p" id="bScan">Scansiona vista 1</button><button id="bStop" disabled>Ferma</button></div>
+<div class="bar"><i id="prog"></i></div>
+<div class="st" id="sst">Servono almeno 2 viste, meglio 4–8, spostandoti di 20–40° attorno ai LED.</div>
+<div class="views" id="views"></div>
+</section>
+
+<section>
+<h2><b>4</b>Ricostruzione 3D</h2>
+<div class="row"><button class="p" id="bRec">Ricostruisci</button><label style="display:flex;gap:6px;align-items:center"><input id="interp" type="checkbox" checked style="width:auto;margin:0">Interpola LED mancanti</label></div>
+<pre id="log" hidden></pre>
+<div class="view3d" id="v3"><canvas id="c3"></canvas></div>
+<div class="info" id="info">Trascina per ruotare, pizzica per lo zoom, tocca un LED per accenderlo.</div>
+<div class="row">
+<select id="axis" style="width:auto;margin:0"><option value="1">Asse verticale (Y)</option><option value="0">Asse X</option><option value="2">Asse Z</option></select>
+<button id="bSweep">Prova onda</button>
+</div>
+<div class="row"><button id="bCsv">Scarica CSV</button><button id="bCopy">Copia CSV</button><button id="bJson">Salva progetto</button><label style="margin:0"><span class="sr" hidden>Apri progetto</span><input id="fJson" type="file" accept=".json,application/json" hidden><button id="bOpen" type="button">Apri progetto</button></label></div>
+</section>
+
+<section>
+<h2>Come aprirla sul telefono</h2>
+<details><summary>Metodo consigliato: dalla memoria di WLED</summary><ol>
+<li>Da PC apri <code>http://IP-WLED/edit</code> e carica questo file (<code>ledmapper.htm</code>).</li>
+<li>Sul telefono, in Chrome apri <code>chrome://flags/#unsafely-treat-insecure-origin-as-secure</code>, aggiungi <code>http://IP-WLED</code>, attiva e riavvia Chrome (serve perché la fotocamera funziona solo su pagine "sicure").</li>
+<li>Apri <code>http://IP-WLED/ledmapper.htm</code>: l'indirizzo di WLED viene compilato da solo.</li></ol></details>
+<details><summary>Alternativa: pagina HTTPS (es. GitHub Pages)</summary><ul>
+<li>Pubblicala su un sito HTTPS qualsiasi: la fotocamera funziona senza flag.</li>
+<li>Chrome recente chiederà il permesso di accedere ai dispositivi della rete locale: concedilo. Se la connessione a WLED fallisce, usa il metodo dalla memoria di WLED.</li></ul></details>
+<details><summary>Consigli per una buona mappatura</summary><ul>
+<li>Stanza buia, esposizione bassa: ogni LED deve essere un puntino netto.</li>
+<li>Stesso zoom e stesso orientamento del telefono in tutte le viste.</li>
+<li>Ogni LED deve comparire in almeno 2 viste; i LED non devono muoversi tra una vista e l'altra.</li>
+<li>Il CSV ha le colonne di marimapper: <code>index,x,y,z,xn,yn,zn,error</code>. Scala: distanza tipica tra LED consecutivi = 1.</li></ul></details>
+</section>
+
+<script id="rc" type="text/plain">
+/*RECON*/
+</script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const S = { base: '', views: [], result: null, stream: null, track: null, busy: false, stop: false, cross: false };
+const LS = 'ledmapper3d.v1';
+const cfgIds = ['ip', 'seg', 'leds', 'bri', 'delay', 'thr', 'fov'];
+const num = id => +$(id).value;
+
+// ---------- stato salvato ----------
+function save() {
+  try {
+    const cfg = {}; cfgIds.forEach(i => cfg[i] = $(i).value);
+    localStorage.setItem(LS, JSON.stringify({ cfg, views: S.views, result: S.result }));
+  } catch (e) { }
+}
+function load() {
+  try {
+    const d = JSON.parse(localStorage.getItem(LS) || 'null'); if (!d) return;
+    cfgIds.forEach(i => { if (d.cfg && d.cfg[i] != null && d.cfg[i] !== '') $(i).value = d.cfg[i]; });
+    S.views = d.views || []; S.result = d.result || null;
+  } catch (e) { }
+}
+
+// ---------- WLED ----------
+function setBase() {
+  let v = $('ip').value.trim().replace(/\/+$/, '');
+  if (!v) { S.base = ''; return; }
+  if (!/^https?:\/\//.test(v)) v = 'http://' + v;
+  S.base = v; S.cross = new URL(v).origin !== location.origin;
+}
+async function api(path, body) {
+  const o = { method: body ? 'POST' : 'GET', cache: 'no-store' };
+  if (body) { o.headers = { 'Content-Type': 'application/json' }; o.body = JSON.stringify(body); }
+  if (S.cross) o.targetAddressSpace = 'local';
+  const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 5000); o.signal = ctl.signal;
+  try { const r = await fetch(S.base + path, o); if (!r.ok) throw new Error('HTTP ' + r.status); return await r.json(); }
+  finally { clearTimeout(tm); }
+}
+const segId = () => num('seg') || 0;
+const N = () => Math.max(0, num('leds') | 0);
+const allOff = () => api('/json/state', { on: true, bri: num('bri'), tt: 0, seg: { id: segId(), i: [0, N(), '000000'] } });
+const lightOne = (k, col = 'FFFFFF') => api('/json/state', { tt: 0, seg: { id: segId(), i: [0, N(), '000000', k, col] } });
+function wst(t, cls) { $('wst').textContent = t; $('wst').className = 'st ' + (cls || ''); }
+let prior = null;
+async function connect() {
+  setBase(); if (!S.base) { wst('Inserisci l\'indirizzo IP di WLED.', 'bad'); return false; }
+  wst('Connessione…');
+  try {
+    const info = await api('/json/info'), st = await api('/json/state');
+    const sg = (st.seg || []).find(s => s.id === segId());
+    const len = sg ? sg.len : info.leds.count;
+    if (!num('leds') || num('leds') > len) $('leds').value = len;
+    prior = st;
+    wst(`Connesso a ${info.name} (WLED ${info.ver}) · segmento ${segId()}: ${len} LED`, 'ok'); save(); return true;
+  } catch (e) {
+    const hint = S.cross && location.protocol === 'https:' ? ' Da una pagina HTTPS serve Chrome recente con il permesso "rete locale"; altrimenti apri l\'app dalla memoria di WLED.' : '';
+    wst('Connessione non riuscita (' + (e.name === 'AbortError' ? 'timeout' : e.message) + ').' + hint, 'bad'); return false;
+  }
+}
+async function restore() {
+  if (!prior) { try { await api('/json/state', { seg: { id: segId(), frz: false } }); } catch (e) { } return; }
+  const p = JSON.parse(JSON.stringify(prior)); p.tt = 0;
+  if (Array.isArray(p.seg)) p.seg.forEach(s => s.frz = false);
+  try { await api('/json/state', p); } catch (e) { }
+}
+
+// ---------- fotocamera ----------
+const vid = $('vid'), ov = $('ov'), octx = ov.getContext('2d');
+const cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true });
+async function startCam() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { $('cst').textContent = 'Fotocamera non disponibile: la pagina non è in un contesto sicuro (vedi le istruzioni in fondo).'; $('cst').className = 'st bad'; return; }
+  try {
+    if (S.stream) S.stream.getTracks().forEach(t => t.stop());
+    S.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+    vid.srcObject = S.stream; vid.hidden = false; $('camPh').hidden = true; await vid.play();
+    S.track = S.stream.getVideoTracks()[0];
+    setupExposure();
+    $('cst').textContent = `Fotocamera attiva (${vid.videoWidth}×${vid.videoHeight}).`; $('cst').className = 'st ok';
+    $('bCam').textContent = 'Riavvia fotocamera';
+  } catch (e) { $('cst').textContent = 'Impossibile avviare la fotocamera: ' + e.message; $('cst').className = 'st bad'; }
+}
+let expMode = null;
+function setupExposure() {
+  const caps = S.track.getCapabilities ? S.track.getCapabilities() : {};
+  const box = $('expBox'); box.hidden = true; expMode = null;
+  if (caps.exposureTime && caps.exposureMode && caps.exposureMode.includes('manual')) { expMode = { k: 'exposureTime', min: caps.exposureTime.min, max: caps.exposureTime.max, log: true }; }
+  else if (caps.exposureCompensation) { expMode = { k: 'exposureCompensation', min: caps.exposureCompensation.min, max: caps.exposureCompensation.max }; }
+  if (!expMode) return;
+  box.hidden = false; applyExposure();
+}
+async function applyExposure() {
+  if (!expMode || !S.track) return;
+  const t = num('exp') / 1000; let v;
+  if (expMode.log) { const a = Math.log(Math.max(expMode.min, 1e-3)), b = Math.log(expMode.max); v = Math.exp(a + (b - a) * t); }
+  else v = expMode.min + (expMode.max - expMode.min) * t;
+  const c = { [expMode.k]: v }; if (expMode.k === 'exposureTime') c.exposureMode = 'manual';
+  $('expV').textContent = expMode.k === 'exposureTime' ? `(${v < 10 ? v.toFixed(1) : Math.round(v)})` : `(${v.toFixed(1)} EV)`;
+  try { await S.track.applyConstraints({ advanced: [c] }); } catch (e) { }
+}
+function grab() {
+  const vw = vid.videoWidth, vh = vid.videoHeight, s = Math.min(1, 960 / Math.max(vw, vh));
+  const w = Math.round(vw * s), h = Math.round(vh * s);
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  cx.drawImage(vid, 0, 0, w, h);
+  const d = cx.getImageData(0, 0, w, h).data, g = new Uint8Array(w * h);
+  for (let i = 0, j = 0; j < g.length; i += 4, j++) { const r = d[i], gg = d[i + 1], b = d[i + 2]; g[j] = r > gg ? (r > b ? r : b) : (gg > b ? gg : b); }
+  return { w, h, g };
+}
+const frame = () => new Promise(res => { let done = false; const f = () => { if (!done) { done = true; res(); } }; if (vid.requestVideoFrameCallback) vid.requestVideoFrameCallback(f); setTimeout(f, 120); });
+async function fresh(n) { for (let i = 0; i < n; i++) await frame(); }
+function detect(cur, dark, thr) {
+  const { w, h, g } = cur, dg = dark.g; let mx = 0, mi = -1;
+  for (let i = 0; i < g.length; i++) { const v = g[i] - dg[i]; if (v > mx) { mx = v; mi = i; } }
+  if (mx < thr) return null;
+  const lvl = Math.max(thr, mx * 0.5), x0 = mi % w, y0 = (mi / w) | 0, R = 28;
+  let sw = 0, sx = 0, sy = 0, n = 0;
+  for (let y = Math.max(0, y0 - R); y <= Math.min(h - 1, y0 + R); y++) for (let x = Math.max(0, x0 - R); x <= Math.min(w - 1, x0 + R); x++) {
+    const i = y * w + x, v = g[i] - dg[i]; if (v >= lvl) { const q = v - lvl + 1; sw += q; sx += q * x; sy += q * y; n++; }
+  }
+  if (n > R * R * 2) return null; // macchia troppo grande: luce ambiente o riflesso
+  let out = 0;
+  for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) { if (Math.abs(x - x0) <= R + 8 && Math.abs(y - y0) <= R + 8) continue; const i = y * w + x; if (g[i] - dg[i] >= lvl) out++; }
+  if (out * 4 > n * 1.5 + 6) return null; // due punti ugualmente luminosi: ambiguo
+  return [sx / sw + 0.5, sy / sw + 0.5];
+}
+function drawOverlay(pts, w, h, cur) {
+  const r = ov.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+  ov.width = r.width * dpr; ov.height = r.height * dpr;
+  octx.setTransform(dpr * r.width / w, 0, 0, dpr * r.height / h, 0, 0); octx.clearRect(0, 0, w, h);
+  const k = w / r.width;
+  octx.fillStyle = '#59d38c';
+  pts.forEach(p => { if (p) { octx.beginPath(); octx.arc(p[0], p[1], 2.5 * k, 0, 7); octx.fill(); } });
+  if (cur) { octx.strokeStyle = '#ff7a4d'; octx.lineWidth = 2 * k; octx.beginPath(); octx.arc(cur[0], cur[1], 9 * k, 0, 7); octx.stroke(); }
+}
+
+// ---------- scansione ----------
+let wake = null;
+async function scan() {
+  if (S.busy) return;
+  if (!S.stream) { $('sst').textContent = 'Avvia prima la fotocamera.'; return; }
+  if (!S.base || !prior) { if (!(await connect())) { $('sst').textContent = 'Connetti prima WLED.'; return; } }
+  const n = N(); if (!n) return;
+  busy(true); S.stop = false;
+  try { wake = await navigator.wakeLock?.request('screen'); } catch (e) { }
+  const tc = document.createElement('canvas'); tc.width = 320; tc.height = Math.round(320 * vid.videoHeight / vid.videoWidth);
+  tc.getContext('2d').drawImage(vid, 0, 0, tc.width, tc.height);
+  const delay = num('delay'), thr = num('thr');
+  try {
+    await allOff(); await sleep(delay + 200); await fresh(3);
+    let dark = grab(); const w = dark.w, h = dark.h, pts = new Array(n).fill(null); let found = 0;
+    for (let k = 0; k < n && !S.stop; k++) {
+      if (k && k % 32 === 0) { await allOff(); await sleep(delay); await fresh(2); dark = grab(); }
+      await lightOne(k); await sleep(delay); await fresh(2);
+      const p = detect(grab(), dark, thr); pts[k] = p; if (p) found++;
+      $('prog').style.width = ((k + 1) / n * 100) + '%';
+      $('sst').textContent = `LED ${k + 1}/${n} · trovati ${found}`;
+      drawOverlay(pts, w, h, p);
+    }
+    await allOff().catch(() => { });
+    if (S.stop) { $('sst').textContent = 'Scansione interrotta, vista scartata.'; }
+    else {
+      const g = tc.getContext('2d'); g.fillStyle = '#59d38c';
+      pts.forEach(p => { if (p) { g.beginPath(); g.arc(p[0] * tc.width / w, p[1] * tc.height / h, 2, 0, 7); g.fill(); } });
+      S.views.push({ w, h, pts: pts.map(p => p ? [Math.round(p[0] * 100) / 100, Math.round(p[1] * 100) / 100] : null), thumb: tc.toDataURL('image/jpeg', 0.6) });
+      save(); renderViews();
+      $('sst').textContent = `Vista ${S.views.length} salvata: ${found}/${n} LED trovati.` + (found < n * 0.3 ? ' Pochi LED: abbassa l\'esposizione o la soglia, o avvicinati.' : ' Spostati di 20–40° e scansiona la prossima.');
+    }
+  } catch (e) { $('sst').textContent = 'Errore durante la scansione: ' + e.message; }
+  await restore();
+  try { wake && wake.release(); } catch (e) { }
+  busy(false);
+}
+function busy(b) { S.busy = b; ['bScan', 'bRec', 'bSweep', 'bConn', 'bAll'].forEach(i => $(i).disabled = b); $('bStop').disabled = !b; }
+function renderViews() {
+  const n = N();
+  $('views').innerHTML = S.views.map((v, i) => `<div class="v"><img alt="" src="${v.thumb || ''}"><div><span>Vista ${i + 1} · ${v.pts.filter(Boolean).length}/${v.pts.length}</span><button data-del="${i}">Elimina</button></div></div>`).join('');
+  $('bScan').textContent = `Scansiona vista ${S.views.length + 1}`;
+}
+$('views').addEventListener('click', e => {
+  const b = e.target.closest('[data-del]'); if (!b) return;
+  if (b.dataset.armed) { S.views.splice(+b.dataset.del, 1); save(); renderViews(); }
+  else { b.dataset.armed = 1; b.textContent = 'Sicuro?'; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = 'Elimina'; } }, 2500); }
+});
+
+// ---------- ricostruzione ----------
+const rcSrc = $('rc').textContent;
+function reconstruct() {
+  if (S.views.length < 2) { $('info').textContent = 'Servono almeno 2 viste.'; return; }
+  const n = Math.max(...S.views.map(v => v.pts.length));
+  const log = $('log'); log.hidden = false; log.textContent = 'Ricostruzione in corso…\n';
+  busy(true); $('bStop').disabled = true;
+  const views = S.views.map(v => ({ w: v.w, h: v.h, pts: v.pts }));
+  const opts = { fovDeg: num('fov'), interpolate: $('interp').checked };
+  const done = (res, err) => {
+    busy(false);
+    if (err) { log.textContent += '\nErrore: ' + err; return; }
+    S.result = res; save(); V3.sel = -1; drawV3();
+    const ni = res.leds.filter(o => o && o.interp).length, errs = res.leds.filter(o => o && !o.interp).map(o => o.err).sort((a, b) => a - b);
+    log.textContent += `\nFatto: ${res.found}/${n} LED posizionati` + (ni ? `, ${ni} interpolati` : '') + `. Errore mediano ${(errs[errs.length >> 1] || 0).toFixed(2)} px.`;
+    log.scrollTop = 1e9;
+  };
+  try {
+    const src = rcSrc + '\nonmessage=e=>{try{const r=RC.reconstruct(e.data.views,e.data.n,Object.assign(e.data.opts,{log:m=>postMessage({log:m})}));postMessage({res:r})}catch(err){postMessage({err:err.message})}}';
+    const wk = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+    wk.onmessage = e => { if (e.data.log) { log.textContent += e.data.log + '\n'; log.scrollTop = 1e9; } else { wk.terminate(); done(e.data.res, e.data.err); } };
+    wk.onerror = e => { wk.terminate(); done(null, e.message); };
+    wk.postMessage({ views, n, opts });
+  } catch (e) {
+    setTimeout(() => { try { const RC = new Function(rcSrc + ';return RC;')(); done(RC.reconstruct(views, n, Object.assign(opts, { log: m => log.textContent += m + '\n' }))); } catch (err) { done(null, err.message); } }, 30);
+  }
+}
+
+// ---------- vista 3D ----------
+const c3 = $('c3'), g3 = c3.getContext('2d'), V3 = { yaw: 0.5, pitch: 0.25, zoom: 1, sel: -1, proj: [] };
+function drawV3() {
+  const r = c3.getBoundingClientRect(), dpr = devicePixelRatio || 1, W = r.width, H = r.height;
+  c3.width = W * dpr; c3.height = H * dpr; g3.setTransform(dpr, 0, 0, dpr, 0, 0); g3.clearRect(0, 0, W, H);
+  if (!S.result) { g3.fillStyle = '#9aa3b2'; g3.font = '14px system-ui'; g3.textAlign = 'center'; g3.fillText('Il modello 3D comparirà qui', W / 2, H / 2); return; }
+  const L = S.result.leds, n = L.length;
+  let rad = 0; L.forEach(o => { if (o) rad = Math.max(rad, Math.hypot(...o.p)); }); rad = rad || 1;
+  const cy = Math.cos(V3.yaw), sy = Math.sin(V3.yaw), cp = Math.cos(V3.pitch), sp = Math.sin(V3.pitch);
+  const sc = Math.min(W, H) * 0.42 / rad * V3.zoom, D = rad * 4;
+  const P = p => { const x = cy * p[0] + sy * p[2], z0 = -sy * p[0] + cy * p[2], y = cp * p[1] - sp * z0, z = sp * p[1] + cp * z0, f = D / (D - z); return [W / 2 + x * sc * f, H / 2 - y * sc * f, z]; };
+  V3.proj = L.map(o => o ? P(o.p) : null);
+  g3.strokeStyle = 'rgba(255,255,255,.14)'; g3.lineWidth = 1; g3.beginPath();
+  for (let i = 0; i + 1 < n; i++) { const a = V3.proj[i], b = V3.proj[i + 1]; if (a && b) { g3.moveTo(a[0], a[1]); g3.lineTo(b[0], b[1]); } }
+  g3.stroke();
+  (S.result.cams || []).forEach((c, i) => { if (!c) return; const q = P(c); g3.strokeStyle = '#9aa3b2'; g3.strokeRect(q[0] - 5, q[1] - 5, 10, 10); g3.fillStyle = '#9aa3b2'; g3.font = '11px system-ui'; g3.textAlign = 'left'; g3.fillText(String(i + 1), q[0] + 7, q[1] + 4); });
+  const order = V3.proj.map((q, i) => i).filter(i => V3.proj[i]).sort((a, b) => V3.proj[a][2] - V3.proj[b][2]);
+  for (const i of order) {
+    const q = V3.proj[i], col = `hsl(${i / n * 300},90%,62%)`;
+    g3.beginPath(); g3.arc(q[0], q[1], 3.2, 0, 7);
+    if (L[i].interp) { g3.strokeStyle = col; g3.stroke(); } else { g3.fillStyle = col; g3.fill(); }
+  }
+  if (V3.sel >= 0 && V3.proj[V3.sel]) { const q = V3.proj[V3.sel]; g3.strokeStyle = '#fff'; g3.lineWidth = 2; g3.beginPath(); g3.arc(q[0], q[1], 9, 0, 7); g3.stroke(); }
+}
+const ptr = new Map(); let gest = null;
+c3.addEventListener('pointerdown', e => { c3.setPointerCapture(e.pointerId); ptr.set(e.pointerId, [e.clientX, e.clientY]); gest = { t: Date.now(), x: e.clientX, y: e.clientY, moved: false, d: null }; });
+c3.addEventListener('pointermove', e => {
+  if (!ptr.has(e.pointerId)) return; const old = ptr.get(e.pointerId); ptr.set(e.pointerId, [e.clientX, e.clientY]);
+  if (ptr.size === 2) { const [a, b] = [...ptr.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (gest.d) V3.zoom = Math.min(8, Math.max(0.3, V3.zoom * d / gest.d)); gest.d = d; gest.moved = true; }
+  else { V3.yaw += (e.clientX - old[0]) * 0.01; V3.pitch = Math.max(-1.5, Math.min(1.5, V3.pitch + (e.clientY - old[1]) * 0.01)); if (Math.hypot(e.clientX - gest.x, e.clientY - gest.y) > 6) gest.moved = true; }
+  drawV3();
+});
+const up = e => {
+  ptr.delete(e.pointerId);
+  if (gest && !gest.moved && Date.now() - gest.t < 400 && S.result) {
+    const r = c3.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top; let bi = -1, bd = 26;
+    V3.proj.forEach((q, i) => { if (q) { const d = Math.hypot(q[0] - x, q[1] - y); if (d < bd) { bd = d; bi = i; } } });
+    select(bi);
+  }
+  if (!ptr.size) gest = null;
+};
+c3.addEventListener('pointerup', up); c3.addEventListener('pointercancel', up);
+c3.addEventListener('wheel', e => { e.preventDefault(); V3.zoom = Math.min(8, Math.max(0.3, V3.zoom * Math.exp(-e.deltaY * 0.001))); drawV3(); }, { passive: false });
+async function select(i) {
+  V3.sel = i; drawV3();
+  if (i < 0) { $('info').textContent = 'Nessun LED selezionato.'; return; }
+  const o = S.result.leds[i], f = v => v.toFixed(2);
+  $('info').textContent = `LED ${i} · x ${f(o.p[0])} y ${f(o.p[1])} z ${f(o.p[2])}` + (o.interp ? ' · interpolato' : ` · errore ${o.err.toFixed(1)} px · ${o.views} viste`);
+  if (S.base && !S.busy) { try { await api('/json/state', { on: true, bri: num('bri'), tt: 0, seg: { id: segId(), i: [0, N(), '000000', i, 'FFFFFF'] } }); } catch (e) { } }
+}
+async function sweep() {
+  if (!S.result || S.busy) return;
+  if (!S.base || !prior) { if (!(await connect())) return; }
+  busy(true); S.stop = false;
+  const ax = num('axis'), L = S.result.leds, vals = L.map(o => o ? o.p[ax] : null).filter(v => v != null);
+  const lo = Math.min(...vals), hi = Math.max(...vals), band = (hi - lo) / 7 || 1;
+  try {
+    await api('/json/state', { on: true, bri: num('bri'), tt: 0 });
+    for (let s = 0; s <= 40 && !S.stop; s++) {
+      const pos = lo - band + (hi - lo + 2 * band) * s / 40;
+      const cols = L.map(o => { if (!o || Math.abs(o.p[ax] - pos) > band) return '000000'; const h = (s / 40 * 300) | 0; return hsl2hex(h); });
+      cols.length = Math.min(cols.length, N());
+      await api('/json/state', { tt: 0, seg: { id: segId(), i: cols } }); await sleep(40);
+    }
+  } catch (e) { $('info').textContent = 'Errore WLED: ' + e.message; }
+  await restore(); busy(false);
+}
+function hsl2hex(h) { const f = n => { const k = (n + h / 30) % 12, v = 0.5 - 0.5 * Math.max(-1, Math.min(k - 3, 9 - k, 1)); return Math.round(255 * v).toString(16).padStart(2, '0'); }; return f(0) + f(8) + f(4); }
+
+// ---------- esportazione ----------
+function csv() {
+  if (!S.result) return '';
+  const r = v => (Math.round(v * 1e4) / 1e4).toString();
+  return 'index,x,y,z,xn,yn,zn,error\n' + S.result.leds.map((o, i) => o ? [i, ...o.p.map(r), ...o.n.map(r), r(o.err)].join(',') : null).filter(Boolean).join('\n') + '\n';
+}
+function download(name, text, type) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+$('bCsv').onclick = () => { if (S.result) download('led_map_3d.csv', csv(), 'text/csv'); };
+$('bCopy').onclick = async () => { if (!S.result) return; try { await navigator.clipboard.writeText(csv()); $('bCopy').textContent = 'Copiato'; } catch (e) { $('bCopy').textContent = 'Copia non riuscita'; } setTimeout(() => $('bCopy').textContent = 'Copia CSV', 1800); };
+$('bJson').onclick = () => { const cfg = {}; cfgIds.forEach(i => cfg[i] = $(i).value); download('ledmapper_progetto.json', JSON.stringify({ app: 'ledmapper3d', v: 1, cfg, views: S.views, result: S.result }), 'application/json'); };
+$('bOpen').onclick = () => $('fJson').click();
+$('fJson').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try { const d = JSON.parse(await f.text()); if (!Array.isArray(d.views)) throw new Error('file non valido'); S.views = d.views; S.result = d.result || null; if (d.cfg) cfgIds.forEach(i => { if (d.cfg[i] != null) $(i).value = d.cfg[i]; }); save(); renderViews(); drawV3(); $('info').textContent = `Progetto aperto: ${S.views.length} viste.`; }
+  catch (err) { $('info').textContent = 'Impossibile aprire il progetto: ' + err.message; }
+  e.target.value = '';
+};
+
+// ---------- avvio ----------
+$('bConn').onclick = connect;
+$('bAll').onclick = async () => { if (!S.base) setBase(); try { await api('/json/state', { on: true, bri: num('bri'), tt: 0, seg: { id: segId(), i: [0, N() || 1, 'FFFFFF'] } }); } catch (e) { wst('Errore: ' + e.message, 'bad'); } };
+$('bRestore').onclick = restore;
+$('bCam').onclick = startCam;
+$('exp').oninput = applyExposure;
+$('bri').oninput = () => $('briV').textContent = `(${$('bri').value})`;
+$('bScan').onclick = scan;
+$('bStop').onclick = () => { S.stop = true; };
+$('bRec').onclick = reconstruct;
+$('bSweep').onclick = sweep;
+cfgIds.forEach(i => $(i).addEventListener('change', save));
+new ResizeObserver(drawV3).observe(c3);
+load(); $('briV').textContent = `(${$('bri').value})`;
+if (!isSecureContext) {
+  $('secwarn').hidden = false;
+  $('secwarn').innerHTML = 'Questa pagina non è "sicura", quindi il browser blocca la fotocamera. In Chrome apri <code>chrome://flags/#unsafely-treat-insecure-origin-as-secure</code>, aggiungi <code></code>, attiva e riavvia Chrome.';
+  $('secwarn').querySelectorAll('code')[1].textContent = location.origin;
+}
+if (location.protocol === 'http:' && !$('ip').value) {
+  fetch('/json/info', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(j => { if (j && j.leds) { $('ip').value = location.host; connect(); } }).catch(() => { });
+} else if ($('ip').value) setBase();
+renderViews(); drawV3();
+}
+</script>
+</body>
+</html>
