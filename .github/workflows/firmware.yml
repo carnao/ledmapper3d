@@ -9,7 +9,7 @@ on:
         description: Ambiente PlatformIO della scheda
         default: esp32dev
       wled_ref:
-        description: Branch, tag o commit di WLED
+        description: Branch, tag o commit di WLED, oppure @AAAA-MM-GG per la versione di main a quella data
         default: main
   push:
     paths: ['wled-usermod/**', '.github/workflows/firmware.yml']
@@ -28,8 +28,13 @@ jobs:
 
       - name: Scarica WLED
         run: |
-          git clone --depth 50 https://github.com/wled/WLED.git wled
-          cd wled && git checkout "$WLED_REF" && echo "WLED_SHA=$(git rev-parse --short HEAD)" >> $GITHUB_ENV
+          # WLED_REF: branch/tag/commit, oppure @AAAA-MM-GG[THH:MM] = ultimo commit di main a quella data
+          git clone --shallow-since=2026-09-01 https://github.com/wled/WLED.git wled
+          cd wled
+          if [ "${WLED_REF#@}" != "$WLED_REF" ]; then git checkout "$(git rev-list -1 --before="${WLED_REF#@}" origin/main)"; else git checkout "$WLED_REF"; fi
+          echo "WLED_SHA=$(git rev-parse --short HEAD)" >> $GITHUB_ENV
+          git log -1 --format='WLED: %h %ci %s'
+          grep -n '"version"' package.json
 
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
