@@ -108,6 +108,7 @@ code{background:#0e1014;padding:1px 5px;border-radius:5px;font-size:13px;overflo
 <li>Stanza buia, esposizione bassa: ogni LED deve essere un puntino netto.</li>
 <li>Stesso orientamento del telefono in tutte le viste. Lo zoom può cambiare tra una vista e l'altra (l'app ne tiene conto), ma non durante una scansione.</li>
 <li>Se con "Prova un LED" le luci non cambiano: un usermod o un effetto audio che scrive direttamente sui LED (non come effetto del segmento) sovrascrive l'API. Disattivalo o fagli rispettare il segmento congelato (<code>seg.freeze</code>).</li>
+<li>Durante scansione, maschera e prove gli altri segmenti vengono spenti e poi riportati com'erano.</li>
 <li>La maschera esclude lampade, schermi e riflessi: rifalla a ogni vista, perché l'inquadratura cambia.</li>
 <li>Ogni LED deve comparire in almeno 2 viste; i LED non devono muoversi tra una vista e l'altra.</li>
 <li>Il CSV ha le colonne di marimapper: <code>index,x,y,z,xn,yn,zn,error</code>. Scala: distanza tipica tra LED consecutivi = 1.</li></ul></details>
@@ -159,7 +160,11 @@ async function api(path, body) {
 const segId = () => num('seg') || 0;
 const N = () => Math.max(0, num('leds') | 0);
 // prende il controllo: ferma playlist ed effetto, ignora dati live e sincronizzazione UDP
-const takeOver = () => api('/json/state', { on: true, bri: num('bri'), tt: 0, lor: 2, udpn: { rgrp: 0, nn: true }, seg: { id: segId(), fx: 0, frz: false } });
+// gli altri segmenti vengono spenti (on:false) e riaccesi da restore()
+const takeOver = () => {
+  const me = segId(), others = ((prior && prior.seg) || []).filter(s => s.id !== me && s.len > 0).map(s => ({ id: s.id, on: false }));
+  return api('/json/state', { on: true, bri: num('bri'), tt: 0, lor: 2, udpn: { rgrp: 0, nn: true }, seg: [{ id: me, on: true, fx: 0, frz: false }, ...others] });
+};
 const allOff = () => api('/json/state', { on: true, bri: num('bri'), tt: 0, seg: { id: segId(), i: [0, N(), '000000'] } });
 const lightOne = (k, col = 'FFFFFF') => api('/json/state', { tt: 0, seg: { id: segId(), i: [0, N(), '000000', k, col] } });
 function wst(t, cls) { $('wst').textContent = t; $('wst').className = 'st ' + (cls || ''); }
