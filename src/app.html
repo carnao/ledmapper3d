@@ -31,6 +31,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-of
 pre{background:#0e1014;border-radius:9px;padding:10px;font-size:12px;max-height:160px;overflow:auto;white-space:pre-wrap;margin:10px 0 0;color:var(--dim)}
 .view3d{position:relative;height:min(70vh,520px);background:radial-gradient(circle at 50% 40%,#1d222b,#0c0e12);border-radius:10px;margin-top:6px;touch-action:none}
 .view3d canvas{position:absolute;inset:0;width:100%;height:100%}
+.g2{background:#0e1014;border-radius:10px;margin-top:10px;padding:8px}.g2 canvas{display:block;width:100%}
 .info{font-size:14px;margin-top:8px;min-height:22px}
 details{margin-top:6px}summary{cursor:pointer;color:var(--acc);font-weight:600;min-height:32px}
 details ol,details ul{padding-left:20px;margin:6px 0;color:var(--dim);font-size:14px}
@@ -96,6 +97,27 @@ code{background:#0e1014;padding:1px 5px;border-radius:5px;font-size:13px;overflo
 </section>
 
 <section>
+<h2><b>5</b>Esporta per WLED</h2>
+<div class="grid">
+<label>Proiezione<select id="proj"><option value="cyl">Cilindrica (attorno all'asse verticale)</option><option value="front">Frontale</option><option value="side">Laterale</option><option value="top">Dall'alto</option></select></label>
+<label>Rotazione <span id="rotV"></span><input id="rot" type="range" min="0" max="359" value="0"></label>
+<label>Larghezza<input id="gw" type="number" min="2" max="255" value="16"></label>
+<label>Altezza<input id="gh" type="number" min="2" max="255" value="16"></label>
+</div>
+<div class="row"><button id="bAuto">Dimensione automatica</button></div>
+<div class="g2"><canvas id="cg"></canvas></div>
+<div class="st" id="gst">Fai prima la ricostruzione 3D.</div>
+<div class="row"><button class="p" id="bUp">Carica su WLED e riavvia</button><button id="bLm">Scarica ledmap.json</button><button id="bBin">Scarica map3d.bin</button><button id="bRm">Rimuovi ledmap da WLED</button></div>
+<div class="st" id="ust"></div>
+<details><summary>Come funziona</summary><ul>
+<li><code>ledmap.json</code> trasforma i LED in una matrice 2D: gli effetti 2D di WLED seguono la forma reale. La cilindrica "srotola" un albero o una spirale, la frontale va bene per forme piatte.</li>
+<li>Ogni LED ha la sua casella: se due cadono nella stessa, uno viene spostato nella più vicina libera. Più la griglia è fitta, meno spostamenti ma più caselle vuote.</li>
+<li><code>map3d.bin</code> contiene le coordinate 3D per l'usermod con gli effetti 3D; senza usermod viene ignorato.</li>
+<li>Con la ledmap attiva gli indici dei LED cambiano: per rifare una scansione premi prima "Rimuovi ledmap da WLED".</li>
+<li>Se il caricamento risponde 401, WLED è protetto da PIN: sbloccalo dalle impostazioni di WLED.</li></ul></details>
+</section>
+
+<section>
 <h2>Come aprirla sul telefono</h2>
 <details><summary>Metodo consigliato: dalla memoria di WLED</summary><ol>
 <li>Scarica <a href="ledmapper.htm" download style="color:var(--acc)">ledmapper.htm</a>, poi apri <code>http://IP-WLED/edit</code> e caricalo (funziona anche dal telefono).</li>
@@ -123,7 +145,7 @@ const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const S = { base: '', views: [], result: null, stream: null, track: null, busy: false, stop: false, cross: false, mask: null, maskEdit: false, zoom: 1, pw: 0, ph: 0 };
 const LS = 'ledmapper3d.v1';
-const cfgIds = ['ip', 'seg', 'leds', 'bri', 'delay', 'thr', 'fov'];
+const cfgIds = ['ip', 'seg', 'leds', 'bri', 'delay', 'thr', 'fov', 'proj', 'rot', 'gw', 'gh'];
 const num = id => +$(id).value;
 
 // ---------- stato salvato ----------
@@ -187,7 +209,8 @@ async function connect() {
     if (st.live) warn.push('sta ricevendo dati live (E1.31/DDP/Art-Net…)');
     if (st.pl >= 0) warn.push('ha una playlist attiva');
     if (st.udpn && st.udpn.recv) warn.push('riceve la sincronizzazione da altri WLED');
-    S.warn = warn.length ? ' Nota: WLED ' + warn.join(', ') + '; durante la scansione verrà ignorato e poi ripristinato.' : '';
+    S.matrix = !!(info.leds && info.leds.matrix);
+    S.warn = (warn.length ? ' Nota: WLED ' + warn.join(', ') + '; durante la scansione verrà ignorato e poi ripristinato.' : '') + (S.matrix ? ' WLED è in modalità 2D (matrice/ledmap): per una nuova scansione rimuovi prima la ledmap (sezione 5).' : '');
     wst(`Connesso a ${info.name} (WLED ${info.ver}) · segmento ${segId()}: ${len} LED` + (segs.length > 1 ? ` (${segs.length} segmenti: scegli quello giusto)` : '') + '.' + S.warn, 'ok'); save(); return true;
   } catch (e) {
     let msg = 'Connessione non riuscita (' + (e.name === 'AbortError' ? 'timeout' : e.message) + ').';
@@ -421,7 +444,7 @@ async function scan() {
   try { wake && wake.release(); } catch (e) { }
   busy(false);
 }
-function busy(b) { S.busy = b; ['bScan', 'bRec', 'bSweep', 'bConn', 'bAll', 'bMask', 'bAutoMask', 'bClearMask', 'zoom'].forEach(i => $(i).disabled = b); $('bStop').disabled = !b; }
+function busy(b) { S.busy = b; ['bScan', 'bRec', 'bSweep', 'bConn', 'bAll', 'bUp', 'bRm', 'bMask', 'bAutoMask', 'bClearMask', 'zoom'].forEach(i => $(i).disabled = b); $('bStop').disabled = !b; }
 function renderViews() {
   const n = N();
   $('views').innerHTML = S.views.map((v, i) => `<div class="v"><img alt="" src="${v.thumb || ''}"><div><span>Vista ${i + 1} · ${v.pts.filter(Boolean).length}/${v.pts.length}${v.zoom && v.zoom != 1 ? ' · ' + (+v.zoom).toFixed(1) + '×' : ''}</span><button data-del="${i}">Elimina</button></div></div>`).join('');
@@ -445,7 +468,7 @@ function reconstruct() {
   const done = (res, err) => {
     busy(false);
     if (err) { log.textContent += '\nErrore: ' + err; return; }
-    S.result = res; save(); V3.sel = -1; drawV3();
+    S.result = res; autoSize(); save(); V3.sel = -1; drawV3(); renderGrid();
     const ni = res.leds.filter(o => o && o.interp).length, errs = res.leds.filter(o => o && !o.interp).map(o => o.err).sort((a, b) => a - b);
     log.textContent += `\nFatto: ${res.found}/${n} LED posizionati` + (ni ? `, ${ni} interpolati` : '') + `. Errore mediano ${(errs[errs.length >> 1] || 0).toFixed(2)} px.`;
     log.scrollTop = 1e9;
@@ -546,10 +569,141 @@ $('bJson').onclick = () => { const cfg = {}; cfgIds.forEach(i => cfg[i] = $(i).v
 $('bOpen').onclick = () => $('fJson').click();
 $('fJson').onchange = async e => {
   const f = e.target.files[0]; if (!f) return;
-  try { const d = JSON.parse(await f.text()); if (!Array.isArray(d.views)) throw new Error('file non valido'); S.views = d.views; S.result = d.result || null; if (d.cfg) cfgIds.forEach(i => { if (d.cfg[i] != null) $(i).value = d.cfg[i]; }); save(); renderViews(); drawV3(); $('info').textContent = `Progetto aperto: ${S.views.length} viste.`; }
+  try { const d = JSON.parse(await f.text()); if (!Array.isArray(d.views)) throw new Error('file non valido'); S.views = d.views; S.result = d.result || null; if (d.cfg) cfgIds.forEach(i => { if (d.cfg[i] != null) $(i).value = d.cfg[i]; }); save(); renderViews(); drawV3(); renderGrid(); $('info').textContent = `Progetto aperto: ${S.views.length} viste.`; }
   catch (err) { $('info').textContent = 'Impossibile aprire il progetto: ' + err.message; }
   e.target.value = '';
 };
+
+// ---------- esportazione per WLED ----------
+const TAU = Math.PI * 2;
+function proj2D() {
+  const mode = $('proj').value, rot = num('rot') * Math.PI / 180, c = Math.cos(rot), s = Math.sin(rot);
+  return S.result.leds.map(o => {
+    if (!o) return null; const [x, y, z] = o.p;
+    if (mode === 'cyl') { const a = Math.atan2(z, x) - rot; return [((a % TAU) + TAU) % TAU, y]; }
+    const xr = c * x + s * z, zr = -s * x + c * z;
+    return mode === 'front' ? [xr, y] : mode === 'side' ? [zr, y] : [xr, -zr];
+  });
+}
+function autoSize() {
+  if (!S.result) return;
+  const P = proj2D().filter(Boolean), n = P.length; if (!n) return;
+  const vs = P.map(p => p[1]), vr = (Math.max(...vs) - Math.min(...vs)) || 1;
+  let ur;
+  if ($('proj').value === 'cyl') { const r = S.result.leds.filter(Boolean).map(o => Math.hypot(o.p[0], o.p[2])).sort((a, b) => a - b); ur = TAU * (r[r.length >> 1] || 1); }
+  else { const us = P.map(p => p[0]); ur = (Math.max(...us) - Math.min(...us)) || 1; }
+  const asp = ur / vr;
+  // cresce finché nessun LED va spostato di più di ~1,5 caselle (limite 4096 caselle per la RAM dell'ESP)
+  for (let area = n * 1.5; ; area *= 1.2) {
+    let W = Math.round(Math.sqrt(area * asp)), H = Math.round(area / Math.max(W, 1));
+    W = Math.min(255, Math.max(2, W)); H = Math.min(255, Math.max(2, H));
+    $('gw').value = W; $('gh').value = H;
+    const g = buildGrid();
+    if ((g.maxD <= 1.5 && !g.lost) || W * H * 1.2 > Math.min(4096, Math.max(64, n * 10)) || (W === 255 && H === 255)) break;
+  }
+}
+function buildGrid() {
+  const W = Math.min(255, Math.max(2, num('gw') | 0)), H = Math.min(255, Math.max(2, num('gh') | 0)), cyl = $('proj').value === 'cyl';
+  const P = proj2D(), pts = P.map((p, i) => p ? { i, u: p[0], v: p[1] } : null).filter(Boolean);
+  const us = pts.map(p => p.u), vs = pts.map(p => p.v);
+  const umin = cyl ? 0 : Math.min(...us), umax = cyl ? TAU : Math.max(...us), vmin = Math.min(...vs), vmax = Math.max(...vs);
+  const cells = new Int32Array(W * H).fill(-1); let moved = 0, lost = 0, maxD = 0;
+  // i LED più "affollati" per ultimi: prima chi ha la casella libera
+  const want = pts.map(p => ({ i: p.i, c: cyl ? Math.min(W - 1, Math.floor(p.u / TAU * W)) : Math.round((p.u - umin) / ((umax - umin) || 1) * (W - 1)), r: Math.round((vmax - p.v) / ((vmax - vmin) || 1) * (H - 1)) }));
+  const taken = new Map(); want.forEach(w => { const k = w.r * W + w.c; taken.set(k, (taken.get(k) || 0) + 1); });
+  want.sort((a, b) => taken.get(a.r * W + a.c) - taken.get(b.r * W + b.c) || a.i - b.i);
+  for (const w of want) {
+    let best = -1, bd = 1e9;
+    for (let rad = 0; rad < Math.max(W, H) && best < 0; rad++) {
+      for (let dy = -rad; dy <= rad; dy++) for (let dx = -rad; dx <= rad; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== rad) continue;
+        let x = w.c + dx; const y = w.r + dy; if (y < 0 || y >= H) continue;
+        if (cyl) x = ((x % W) + W) % W; else if (x < 0 || x >= W) continue;
+        const k = y * W + x, d = dx * dx + dy * dy;
+        if (cells[k] < 0 && d < bd) { bd = d; best = k; }
+      }
+    }
+    if (best < 0) { lost++; continue; }
+    cells[best] = w.i; if (bd > 0) { moved++; maxD = Math.max(maxD, Math.sqrt(bd)); }
+  }
+  return { W, H, cells, moved, lost, maxD, n: pts.length };
+}
+const segStart = () => { const sg = (S.segs || []).find(s => s.id === segId()); return sg ? sg.start : 0; };
+let G = null;
+function renderGrid() {
+  const cg = $('cg'), g = cg.getContext('2d');
+  $('rotV').textContent = `(${num('rot')}°)`;
+  if (!S.result) { cg.height = 0; $('gst').textContent = 'Fai prima la ricostruzione 3D.'; G = null; return; }
+  G = buildGrid();
+  const r = cg.getBoundingClientRect(), dpr = devicePixelRatio || 1, cw = r.width || 300, cell = Math.min(cw / G.W, 22), ch = cell * G.H;
+  cg.style.height = ch + 'px'; cg.width = cw * dpr; cg.height = ch * dpr; g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, cw, ch);
+  const ox = (cw - cell * G.W) / 2, n = S.result.leds.length;
+  for (let y = 0; y < G.H; y++) for (let x = 0; x < G.W; x++) {
+    const i = G.cells[y * G.W + x], px = ox + x * cell, py = y * cell;
+    if (i >= 0) { g.fillStyle = `hsl(${i / n * 300},90%,62%)`; g.fillRect(px + cell * .1, py + cell * .1, cell * .8, cell * .8); }
+    else if (cell >= 5) { g.fillStyle = '#2a2f38'; g.fillRect(px + cell * .45, py + cell * .45, Math.max(1, cell * .1), Math.max(1, cell * .1)); }
+  }
+  const used = G.n - G.lost;
+  $('gst').textContent = `Griglia ${G.W}×${G.H}: ${used} LED in ${G.W * G.H} caselle` + (G.moved ? `, ${G.moved} spostati di al massimo ${G.maxD.toFixed(1)} caselle` : ', nessuno spostato') + (G.lost ? `, ${G.lost} senza posto: allarga la griglia` : '') + `. Indici fisici da ${segStart()}.`;
+}
+function ledmapJson() {
+  const st = segStart(), rows = [];
+  for (let y = 0; y < G.H; y++) rows.push(Array.from(G.cells.slice(y * G.W, (y + 1) * G.W), i => i < 0 ? -1 : st + i).join(','));
+  return `{"n":"ledmapper3d","width":${G.W},"height":${G.H},"map":[\n${rows.join(',\n')}\n]}\n`;
+}
+function map3dBin() { // 'M3D1', u16 nPhys, u16 W, u16 H, nPhys×(x,y,z,flag), W×H u16 (0xFFFF = vuota)
+  const L = S.result.leds, st = segStart(), nPhys = st + L.length;
+  const V = L.filter(Boolean).map(o => o.p), lo = [0, 1, 2].map(a => Math.min(...V.map(p => p[a]))), hi = [0, 1, 2].map(a => Math.max(...V.map(p => p[a])));
+  const ext = Math.max(...[0, 1, 2].map(a => hi[a] - lo[a])) || 1, sc = 254 / ext, mid = [0, 1, 2].map(a => (lo[a] + hi[a]) / 2);
+  const buf = new ArrayBuffer(10 + nPhys * 4 + G.W * G.H * 2), dv = new DataView(buf), u8 = new Uint8Array(buf);
+  u8.set([77, 51, 68, 49]); dv.setUint16(4, nPhys, true); dv.setUint16(6, G.W, true); dv.setUint16(8, G.H, true);
+  L.forEach((o, i) => { if (!o) return; const b = 10 + (st + i) * 4; for (let a = 0; a < 3; a++) u8[b + a] = Math.max(0, Math.min(255, Math.round((o.p[a] - mid[a]) * sc + 127))); u8[b + 3] = o.interp ? 3 : 1; });
+  const cb = 10 + nPhys * 4; for (let k = 0; k < G.W * G.H; k++) dv.setUint16(cb + k * 2, G.cells[k] < 0 ? 0xFFFF : st + G.cells[k], true);
+  return buf;
+}
+async function upload(name, blob) {
+  const fd = new FormData(); fd.append('data', blob, name);
+  const o = { method: 'POST', body: fd }; if (S.cross) o.targetAddressSpace = 'local';
+  const r = await fetch(S.base + '/upload', o);
+  if (r.status === 401) throw new Error('WLED è protetto da PIN: sbloccalo nelle impostazioni di WLED');
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.text();
+}
+async function reboot() { try { await api('/json/state', { rb: true }); } catch (e) { } }
+function ust(t, c) { $('ust').textContent = t; $('ust').className = 'st ' + (c || ''); }
+$('bUp').onclick = async () => {
+  if (!G || S.busy) { ust('Fai prima la ricostruzione 3D.', 'bad'); return; }
+  if (!S.base || !prior) { if (!(await connect())) { ust('Connetti prima WLED.', 'bad'); return; } }
+  renderGrid(); if (G.lost) { ust('Alcuni LED non hanno una casella: allarga la griglia.', 'bad'); return; }
+  busy(true); ust('Carico ledmap.json…');
+  try {
+    await upload('/ledmap.json', new Blob([ledmapJson()], { type: 'application/json' }));
+    ust('Carico map3d.bin…'); await upload('/map3d.bin', new Blob([map3dBin()], { type: 'application/octet-stream' }));
+    await reboot(); prior = null;
+    ust(`Fatto: WLED si sta riavviando con la matrice ${G.W}×${G.H}. Tra qualche secondo scegli un effetto 2D (o uno degli effetti 3D, se hai l'usermod).`, 'ok');
+  } catch (e) { ust('Caricamento non riuscito: ' + e.message, 'bad'); }
+  busy(false);
+};
+$('bLm').onclick = () => { if (G) download('ledmap.json', ledmapJson(), 'application/json'); };
+$('bBin').onclick = () => { if (G) download('map3d.bin', map3dBin(), 'application/octet-stream'); };
+$('bRm').onclick = async () => {
+  const b = $('bRm');
+  if (!b.dataset.armed) { b.dataset.armed = 1; b.textContent = 'Sicuro? WLED si riavvia'; setTimeout(() => { delete b.dataset.armed; b.textContent = 'Rimuovi ledmap da WLED'; }, 3000); return; }
+  delete b.dataset.armed; b.textContent = 'Rimuovi ledmap da WLED';
+  if (!S.base) setBase();
+  try {
+    const o = { cache: 'no-store' }; if (S.cross) o.targetAddressSpace = 'local';
+    const r = await fetch(S.base + '/edit?func=delete&path=/ledmap.json', o);
+    if (r.status === 401) throw new Error('WLED è protetto da PIN');
+    if (r.status === 404) { ust('Su WLED non c\'è nessuna ledmap.json.', 'ok'); return; }
+    if (!r.ok) throw new Error('HTTP ' + r.status + ' (con versioni più vecchie di WLED cancellala da /edit)');
+    await reboot(); prior = null; ust('Ledmap rimossa, WLED si sta riavviando: poi riconnettiti per scansionare.', 'ok');
+  } catch (e) { ust('Non riuscito: ' + e.message, 'bad'); }
+};
+['proj', 'rot', 'gw', 'gh'].forEach(i => $(i).addEventListener('input', renderGrid));
+$('proj').addEventListener('change', () => { autoSize(); renderGrid(); save(); });
+$('bAuto').onclick = () => { autoSize(); renderGrid(); save(); };
+new ResizeObserver(() => renderGrid()).observe($('cg').parentElement);
 
 // ---------- avvio ----------
 $('bConn').onclick = connect;
