@@ -50,7 +50,7 @@ code{background:#0e1014;padding:1px 5px;border-radius:5px;font-size:13px;overflo
 <label>Segmento<input id="seg" type="number" min="0" value="0"></label>
 <label>Numero LED<input id="leds" type="number" min="1" value="0"></label>
 </div>
-<div class="row"><button class="p" id="bConn">Connetti</button><button id="bAll">Accendi tutti</button><button id="bRestore">Ripristina WLED</button></div>
+<div class="row"><button class="p" id="bConn">Connetti</button><button id="bAll">Accendi tutti</button><button id="bTest">Prova un LED</button><button id="bRestore">Ripristina WLED</button></div>
 <div class="st" id="wst">Non connesso.</div>
 <details><summary>Impostazioni di scansione</summary>
 <div class="grid" style="margin-top:8px">
@@ -107,6 +107,7 @@ code{background:#0e1014;padding:1px 5px;border-radius:5px;font-size:13px;overflo
 <details><summary>Consigli per una buona mappatura</summary><ul>
 <li>Stanza buia, esposizione bassa: ogni LED deve essere un puntino netto.</li>
 <li>Stesso orientamento del telefono in tutte le viste. Lo zoom può cambiare tra una vista e l'altra (l'app ne tiene conto), ma non durante una scansione.</li>
+<li>Se con "Prova un LED" le luci non cambiano: un usermod o un effetto audio che scrive direttamente sui LED (non come effetto del segmento) sovrascrive l'API. Disattivalo o fagli rispettare il segmento congelato (<code>seg.freeze</code>).</li>
 <li>La maschera esclude lampade, schermi e riflessi: rifalla a ogni vista, perché l'inquadratura cambia.</li>
 <li>Ogni LED deve comparire in almeno 2 viste; i LED non devono muoversi tra una vista e l'altra.</li>
 <li>Il CSV ha le colonne di marimapper: <code>index,x,y,z,xn,yn,zn,error</code>. Scala: distanza tipica tra LED consecutivi = 1.</li></ul></details>
@@ -667,6 +668,8 @@ async function api(path, body) {
 }
 const segId = () => num('seg') || 0;
 const N = () => Math.max(0, num('leds') | 0);
+// prende il controllo: ferma playlist ed effetto, ignora dati live e sincronizzazione UDP
+const takeOver = () => api('/json/state', { on: true, bri: num('bri'), tt: 0, lor: 2, udpn: { rgrp: 0, nn: true }, seg: { id: segId(), fx: 0, frz: false } });
 const allOff = () => api('/json/state', { on: true, bri: num('bri'), tt: 0, seg: { id: segId(), i: [0, N(), '000000'] } });
 const lightOne = (k, col = 'FFFFFF') => api('/json/state', { tt: 0, seg: { id: segId(), i: [0, N(), '000000', k, col] } });
 function wst(t, cls) { $('wst').textContent = t; $('wst').className = 'st ' + (cls || ''); }
@@ -680,7 +683,12 @@ async function connect() {
     const len = sg ? sg.len : info.leds.count;
     if (!num('leds') || num('leds') > len) $('leds').value = len;
     prior = st;
-    wst(`Connesso a ${info.name} (WLED ${info.ver}) · segmento ${segId()}: ${len} LED`, 'ok'); save(); return true;
+    const warn = [];
+    if (st.live) warn.push('sta ricevendo dati live (E1.31/DDP/Art-Net…)');
+    if (st.pl >= 0) warn.push('ha una playlist attiva');
+    if (st.udpn && st.udpn.recv) warn.push('riceve la sincronizzazione da altri WLED');
+    S.warn = warn.length ? ' Nota: WLED ' + warn.join(', ') + '; durante la scansione verrà ignorato e poi ripristinato.' : '';
+    wst(`Connesso a ${info.name} (WLED ${info.ver}) · segmento ${segId()}: ${len} LED.` + S.warn, 'ok'); save(); return true;
   } catch (e) {
     let msg = 'Connessione non riuscita (' + (e.name === 'AbortError' ? 'timeout' : e.message) + ').';
     if (S.cross && location.protocol === 'https:') {
@@ -695,7 +703,8 @@ async function connect() {
 }
 async function restore() {
   if (!prior) { try { await api('/json/state', { seg: { id: segId(), frz: false } }); } catch (e) { } return; }
-  const p = JSON.parse(JSON.stringify(prior)); p.tt = 0;
+  const p = JSON.parse(JSON.stringify(prior)); p.tt = 0; p.lor = prior.lor || 0;
+  if (p.udpn) { p.udpn = { rgrp: prior.udpn.rgrp, sgrp: prior.udpn.sgrp, send: prior.udpn.send, nn: true }; }
   if (Array.isArray(p.seg)) p.seg.forEach(s => s.frz = false);
   try { await api('/json/state', p); } catch (e) { }
 }
@@ -847,6 +856,7 @@ async function autoMask() {
   busy(true); $('mst').textContent = 'Accendo tutti i LED per trovare l\'area…';
   try {
     const d = num('delay') + 250;
+    await takeOver();
     const on = () => api('/json/state', { tt: 0, seg: { id: segId(), i: [0, N(), 'FFFFFF'] } });
     const F = [];
     for (let k = 0; k < 2; k++) {
@@ -887,7 +897,7 @@ async function scan() {
   tc.getContext('2d').drawImage(vid, 0, 0, tc.width, tc.height);
   const delay = num('delay'), thr = num('thr');
   try {
-    await allOff(); await sleep(delay + 200); await fresh(3);
+    await takeOver(); await allOff(); await sleep(delay + 200); await fresh(3);
     let dark = grab(); const w = dark.w, h = dark.h, pts = new Array(n).fill(null); let found = 0;
     for (let k = 0; k < n && !S.stop; k++) {
       if (k && k % 32 === 0) { await allOff(); await sleep(delay); await fresh(2); dark = grab(); }
@@ -999,7 +1009,7 @@ async function select(i) {
   if (i < 0) { $('info').textContent = 'Nessun LED selezionato.'; return; }
   const o = S.result.leds[i], f = v => v.toFixed(2);
   $('info').textContent = `LED ${i} · x ${f(o.p[0])} y ${f(o.p[1])} z ${f(o.p[2])}` + (o.interp ? ' · interpolato' : ` · errore ${o.err.toFixed(1)} px · ${o.views} viste`);
-  if (S.base && !S.busy) { try { await api('/json/state', { on: true, bri: num('bri'), tt: 0, seg: { id: segId(), i: [0, N(), '000000', i, 'FFFFFF'] } }); } catch (e) { } }
+  if (S.base && !S.busy) { try { await takeOver(); await api('/json/state', { on: true, bri: num('bri'), tt: 0, seg: { id: segId(), i: [0, N(), '000000', i, 'FFFFFF'] } }); } catch (e) { } }
 }
 async function sweep() {
   if (!S.result || S.busy) return;
@@ -1008,7 +1018,7 @@ async function sweep() {
   const ax = num('axis'), L = S.result.leds, vals = L.map(o => o ? o.p[ax] : null).filter(v => v != null);
   const lo = Math.min(...vals), hi = Math.max(...vals), band = (hi - lo) / 7 || 1;
   try {
-    await api('/json/state', { on: true, bri: num('bri'), tt: 0 });
+    await takeOver();
     for (let s = 0; s <= 40 && !S.stop; s++) {
       const pos = lo - band + (hi - lo + 2 * band) * s / 40;
       const cols = L.map(o => { if (!o || Math.abs(o.p[ax] - pos) > band) return '000000'; const h = (s / 40 * 300) | 0; return hsl2hex(h); });
@@ -1043,8 +1053,15 @@ $('fJson').onchange = async e => {
 
 // ---------- avvio ----------
 $('bConn').onclick = connect;
-$('bAll').onclick = async () => { if (!S.base) setBase(); try { await api('/json/state', { on: true, bri: num('bri'), tt: 0, seg: { id: segId(), i: [0, N() || 1, 'FFFFFF'] } }); } catch (e) { wst('Errore: ' + e.message, 'bad'); } };
+$('bAll').onclick = async () => { if (!S.base) setBase(); try { await takeOver(); await api('/json/state', { on: true, bri: num('bri'), tt: 0, seg: { id: segId(), i: [0, N() || 1, 'FFFFFF'] } }); } catch (e) { wst('Errore: ' + e.message, 'bad'); } };
 $('bRestore').onclick = restore;
+$('bTest').onclick = async () => {
+  if (!S.base || !prior) { if (!(await connect())) return; }
+  try {
+    await takeOver(); await allOff(); await lightOne(0);
+    wst('Dovrebbe essere acceso solo il primo LED, bianco. Se le luci restano come prima, qualcosa scrive sui LED al posto dell\'API (vedi istruzioni in fondo). Premi "Ripristina WLED" per tornare allo stato di prima.', 'ok');
+  } catch (e) { wst('Errore: ' + e.message, 'bad'); }
+};
 $('bCam').onclick = startCam;
 $('exp').oninput = applyExposure;
 $('zoom').oninput = applyZoom;
