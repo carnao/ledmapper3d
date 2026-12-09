@@ -22,7 +22,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-of
 .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center}
 .st{font-size:14px;color:var(--dim);margin-top:8px}.st.ok{color:var(--ok)}.st.bad{color:var(--bad)}
 .cam{position:relative;background:#000;border-radius:10px;overflow:hidden;margin-top:6px}
-.cam video{display:block;width:100%;height:auto}.cam canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.cam canvas.edit{pointer-events:auto;cursor:crosshair;touch-action:none}.cam video{display:block;width:100%;height:auto}.cam canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .cam .ph{padding:40px 16px;text-align:center;color:var(--dim);font-size:14px}
 .bar{height:8px;background:#0e1014;border-radius:9px;overflow:hidden;margin-top:10px}.bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .2s}
 .views{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px;margin-top:10px}
@@ -65,7 +65,12 @@ code{background:#0e1014;padding:1px 5px;border-radius:5px;font-size:13px;overflo
 <h2><b>2</b>Fotocamera</h2>
 <div class="cam" id="camBox"><div class="ph" id="camPh">Fotocamera spenta</div><video id="vid" playsinline muted hidden></video><canvas id="ov"></canvas></div>
 <div class="row"><button class="p" id="bCam">Avvia fotocamera</button></div>
-<div id="expBox" hidden style="margin-top:8px"><label>Esposizione <span id="expV"></span><input id="exp" type="range" min="0" max="1000" value="300"></label></div>
+<div class="grid" style="margin-top:8px">
+<div id="expBox" hidden><label>Esposizione <span id="expV"></span><input id="exp" type="range" min="0" max="1000" value="300"></label></div>
+<div id="zoomBox" hidden><label>Zoom <span id="zoomV"></span><input id="zoom" type="range" min="1" max="2" step="0.1" value="1"></label></div>
+</div>
+<div class="row"><button id="bMask">Disegna maschera</button><button id="bAutoMask">Maschera automatica</button><button id="bClearMask">Togli maschera</button></div>
+<div class="st" id="mst">Nessuna maschera: i LED vengono cercati in tutta l'inquadratura.</div>
 <div class="st" id="cst">Tieni il telefono fermo (meglio su un treppiede) e abbassa la luce nella stanza.</div>
 </section>
 
@@ -101,7 +106,8 @@ code{background:#0e1014;padding:1px 5px;border-radius:5px;font-size:13px;overflo
 <li>Chrome recente chiederà il permesso di accedere ai dispositivi della rete locale: concedilo. Se la connessione a WLED fallisce, usa il metodo dalla memoria di WLED.</li></ul></details>
 <details><summary>Consigli per una buona mappatura</summary><ul>
 <li>Stanza buia, esposizione bassa: ogni LED deve essere un puntino netto.</li>
-<li>Stesso zoom e stesso orientamento del telefono in tutte le viste.</li>
+<li>Stesso orientamento del telefono in tutte le viste. Lo zoom può cambiare tra una vista e l'altra (l'app ne tiene conto), ma non durante una scansione.</li>
+<li>La maschera esclude lampade, schermi e riflessi: rifalla a ogni vista, perché l'inquadratura cambia.</li>
 <li>Ogni LED deve comparire in almeno 2 viste; i LED non devono muoversi tra una vista e l'altra.</li>
 <li>Il CSV ha le colonne di marimapper: <code>index,x,y,z,xn,yn,zn,error</code>. Scala: distanza tipica tra LED consecutivi = 1.</li></ul></details>
 </section>
@@ -113,7 +119,7 @@ code{background:#0e1014;padding:1px 5px;border-radius:5px;font-size:13px;overflo
 {
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const S = { base: '', views: [], result: null, stream: null, track: null, busy: false, stop: false, cross: false };
+const S = { base: '', views: [], result: null, stream: null, track: null, busy: false, stop: false, cross: false, mask: null, maskEdit: false, zoom: 1, pw: 0, ph: 0 };
 const LS = 'ledmapper3d.v1';
 const cfgIds = ['ip', 'seg', 'leds', 'bri', 'delay', 'thr', 'fov'];
 const num = id => +$(id).value;
@@ -122,14 +128,14 @@ const num = id => +$(id).value;
 function save() {
   try {
     const cfg = {}; cfgIds.forEach(i => cfg[i] = $(i).value);
-    localStorage.setItem(LS, JSON.stringify({ cfg, views: S.views, result: S.result }));
+    localStorage.setItem(LS, JSON.stringify({ cfg, views: S.views, result: S.result, mask: S.mask }));
   } catch (e) { }
 }
 function load() {
   try {
     const d = JSON.parse(localStorage.getItem(LS) || 'null'); if (!d) return;
     cfgIds.forEach(i => { if (d.cfg && d.cfg[i] != null && d.cfg[i] !== '') $(i).value = d.cfg[i]; });
-    S.views = d.views || []; S.result = d.result || null;
+    S.views = d.views || []; S.result = d.result || null; S.mask = d.mask || null;
   } catch (e) { }
 }
 
@@ -193,10 +199,23 @@ async function startCam() {
     S.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
     vid.srcObject = S.stream; vid.hidden = false; $('camPh').hidden = true; await vid.play();
     S.track = S.stream.getVideoTracks()[0];
-    setupExposure();
+    setupExposure(); setupZoom();
     $('cst').textContent = `Fotocamera attiva (${vid.videoWidth}×${vid.videoHeight}).`; $('cst').className = 'st ok';
-    $('bCam').textContent = 'Riavvia fotocamera';
+    $('bCam').textContent = 'Riavvia fotocamera'; drawOverlay();
   } catch (e) { $('cst').textContent = 'Impossibile avviare la fotocamera: ' + e.message; $('cst').className = 'st bad'; }
+}
+function setupZoom() {
+  const caps = S.track.getCapabilities ? S.track.getCapabilities() : {}, box = $('zoomBox');
+  if (!caps.zoom || !(caps.zoom.max > caps.zoom.min)) { box.hidden = true; S.zoom = 1; return; }
+  const z = $('zoom'); z.min = caps.zoom.min; z.max = caps.zoom.max; z.step = caps.zoom.step || 0.1;
+  const cur = (S.track.getSettings().zoom) || caps.zoom.min; z.value = cur; S.zoom = cur;
+  $('zoomV').textContent = `(${(+cur).toFixed(1)}×)`; box.hidden = false;
+}
+async function applyZoom() {
+  if (!S.track) return; const v = num('zoom');
+  $('zoomV').textContent = `(${v.toFixed(1)}×)`;
+  try { await S.track.applyConstraints({ advanced: [{ zoom: v }] }); } catch (e) { }
+  S.zoom = (S.track.getSettings && S.track.getSettings().zoom) || v;
 }
 let expMode = null;
 function setupExposure() {
@@ -220,6 +239,7 @@ function grab() {
   const vw = vid.videoWidth, vh = vid.videoHeight, s = Math.min(1, 960 / Math.max(vw, vh));
   const w = Math.round(vw * s), h = Math.round(vh * s);
   if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  S.pw = w; S.ph = h;
   cx.drawImage(vid, 0, 0, w, h);
   const d = cx.getImageData(0, 0, w, h).data, g = new Uint8Array(w * h);
   for (let i = 0, j = 0; j < g.length; i += 4, j++) { const r = d[i], gg = d[i + 1], b = d[i + 2]; g[j] = r > gg ? (r > b ? r : b) : (gg > b ? gg : b); }
@@ -227,29 +247,119 @@ function grab() {
 }
 const frame = () => new Promise(res => { let done = false; const f = () => { if (!done) { done = true; res(); } }; if (vid.requestVideoFrameCallback) vid.requestVideoFrameCallback(f); setTimeout(f, 120); });
 async function fresh(n) { for (let i = 0; i < n; i++) await frame(); }
+let maskCache = null;
+function maskArr(w, h) {
+  if (!S.mask || S.mask.length < 3) return null;
+  const key = w + 'x' + h + JSON.stringify(S.mask);
+  if (maskCache && maskCache.key === key) return maskCache.m;
+  const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.beginPath(); S.mask.forEach(([x, y], i) => i ? g.lineTo(x * w, y * h) : g.moveTo(x * w, y * h)); g.closePath(); g.fill();
+  const d = g.getImageData(0, 0, w, h).data, m = new Uint8Array(w * h);
+  for (let i = 0; i < m.length; i++) m[i] = d[i * 4 + 3] > 127 ? 1 : 0;
+  maskCache = { key, m }; return m;
+}
 function detect(cur, dark, thr) {
-  const { w, h, g } = cur, dg = dark.g; let mx = 0, mi = -1;
-  for (let i = 0; i < g.length; i++) { const v = g[i] - dg[i]; if (v > mx) { mx = v; mi = i; } }
+  const { w, h, g } = cur, dg = dark.g, M = maskArr(w, h); let mx = 0, mi = -1;
+  for (let i = 0; i < g.length; i++) { if (M && !M[i]) continue; const v = g[i] - dg[i]; if (v > mx) { mx = v; mi = i; } }
   if (mx < thr) return null;
   const lvl = Math.max(thr, mx * 0.5), x0 = mi % w, y0 = (mi / w) | 0, R = 28;
   let sw = 0, sx = 0, sy = 0, n = 0;
   for (let y = Math.max(0, y0 - R); y <= Math.min(h - 1, y0 + R); y++) for (let x = Math.max(0, x0 - R); x <= Math.min(w - 1, x0 + R); x++) {
-    const i = y * w + x, v = g[i] - dg[i]; if (v >= lvl) { const q = v - lvl + 1; sw += q; sx += q * x; sy += q * y; n++; }
+    const i = y * w + x; if (M && !M[i]) continue; const v = g[i] - dg[i]; if (v >= lvl) { const q = v - lvl + 1; sw += q; sx += q * x; sy += q * y; n++; }
   }
   if (n > R * R * 2) return null; // macchia troppo grande: luce ambiente o riflesso
   let out = 0;
-  for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) { if (Math.abs(x - x0) <= R + 8 && Math.abs(y - y0) <= R + 8) continue; const i = y * w + x; if (g[i] - dg[i] >= lvl) out++; }
+  for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) { if (Math.abs(x - x0) <= R + 8 && Math.abs(y - y0) <= R + 8) continue; const i = y * w + x; if (M && !M[i]) continue; if (g[i] - dg[i] >= lvl) out++; }
   if (out * 4 > n * 1.5 + 6) return null; // due punti ugualmente luminosi: ambiguo
   return [sx / sw + 0.5, sy / sw + 0.5];
 }
+let ovPts = null, ovCur = null, ovW = 1, ovH = 1;
 function drawOverlay(pts, w, h, cur) {
-  const r = ov.getBoundingClientRect(), dpr = devicePixelRatio || 1;
-  ov.width = r.width * dpr; ov.height = r.height * dpr;
-  octx.setTransform(dpr * r.width / w, 0, 0, dpr * r.height / h, 0, 0); octx.clearRect(0, 0, w, h);
-  const k = w / r.width;
-  octx.fillStyle = '#59d38c';
-  pts.forEach(p => { if (p) { octx.beginPath(); octx.arc(p[0], p[1], 2.5 * k, 0, 7); octx.fill(); } });
-  if (cur) { octx.strokeStyle = '#ff7a4d'; octx.lineWidth = 2 * k; octx.beginPath(); octx.arc(cur[0], cur[1], 9 * k, 0, 7); octx.stroke(); }
+  if (pts !== undefined) { ovPts = pts; ovW = w; ovH = h; ovCur = cur; }
+  const r = ov.getBoundingClientRect(), dpr = devicePixelRatio || 1, W = r.width, H = r.height;
+  ov.width = W * dpr; ov.height = H * dpr; octx.setTransform(dpr, 0, 0, dpr, 0, 0); octx.clearRect(0, 0, W, H);
+  if (vid.hidden) return;
+  const M = S.mask || [];
+  if (M.length >= 3) {
+    octx.fillStyle = 'rgba(0,0,0,.6)'; octx.beginPath(); octx.rect(0, 0, W, H);
+    M.forEach(([x, y], i) => i ? octx.lineTo(x * W, y * H) : octx.moveTo(x * W, y * H)); octx.closePath(); octx.fill('evenodd');
+  }
+  if (M.length) {
+    octx.strokeStyle = '#ff7a4d'; octx.lineWidth = 2; octx.beginPath();
+    M.forEach(([x, y], i) => i ? octx.lineTo(x * W, y * H) : octx.moveTo(x * W, y * H)); if (M.length >= 3) octx.closePath(); octx.stroke();
+    if (S.maskEdit) { octx.fillStyle = '#ff7a4d'; M.forEach(([x, y]) => { octx.beginPath(); octx.arc(x * W, y * H, 7, 0, 7); octx.fill(); }); }
+  }
+  if (ovPts) {
+    octx.fillStyle = '#59d38c';
+    ovPts.forEach(p => { if (p) { octx.beginPath(); octx.arc(p[0] * W / ovW, p[1] * H / ovH, 2.5, 0, 7); octx.fill(); } });
+    if (ovCur) { octx.strokeStyle = '#ff7a4d'; octx.lineWidth = 2; octx.beginPath(); octx.arc(ovCur[0] * W / ovW, ovCur[1] * H / ovH, 9, 0, 7); octx.stroke(); }
+  }
+}
+new ResizeObserver(() => drawOverlay()).observe(ov);
+function maskStatus() {
+  const n = (S.mask || []).length;
+  $('mst').textContent = S.maskEdit ? `Tocca il video per aggiungere i vertici (${n}); trascina un vertice per spostarlo. Poi premi "Fine maschera".`
+    : n >= 3 ? `Maschera attiva (${n} vertici): fuori dall'area chiara i LED vengono ignorati.` : 'Nessuna maschera: i LED vengono cercati in tutta l\'inquadratura.';
+  $('bMask').textContent = S.maskEdit ? 'Fine maschera' : 'Disegna maschera';
+}
+let drag = -1;
+ov.addEventListener('pointerdown', e => {
+  if (!S.maskEdit) return; e.preventDefault(); ov.setPointerCapture(e.pointerId);
+  const r = ov.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+  S.mask = S.mask || [];
+  drag = S.mask.findIndex(([px, py]) => Math.hypot((px - x) * r.width, (py - y) * r.height) < 22);
+  if (drag < 0) { S.mask.push([x, y]); drag = S.mask.length - 1; }
+  drawOverlay(); maskStatus();
+});
+ov.addEventListener('pointermove', e => {
+  if (!S.maskEdit || drag < 0) return; const r = ov.getBoundingClientRect();
+  S.mask[drag] = [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))]; drawOverlay();
+});
+ov.addEventListener('pointerup', () => { drag = -1; save(); });
+function toggleMask() {
+  if (!S.stream) { $('mst').textContent = 'Avvia prima la fotocamera.'; return; }
+  S.maskEdit = !S.maskEdit; ov.classList.toggle('edit', S.maskEdit);
+  if (!S.maskEdit && S.mask && S.mask.length < 3) S.mask = null;
+  ovPts = null; save(); drawOverlay(); maskStatus();
+}
+function hull(P) {
+  P.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]), lo = [], up = [];
+  for (const p of P) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
+  for (let i = P.length - 1; i >= 0; i--) { const p = P[i]; while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
+  return lo.slice(0, -1).concat(up.slice(0, -1));
+}
+async function autoMask() {
+  if (S.busy) return;
+  if (!S.stream) { $('mst').textContent = 'Avvia prima la fotocamera.'; return; }
+  if (!S.base || !prior) { if (!(await connect())) { $('mst').textContent = 'Connetti prima WLED.'; return; } }
+  busy(true); $('mst').textContent = 'Accendo tutti i LED per trovare l\'area…';
+  try {
+    const d = num('delay') + 250;
+    const on = () => api('/json/state', { tt: 0, seg: { id: segId(), i: [0, N(), 'FFFFFF'] } });
+    const F = [];
+    for (let k = 0; k < 2; k++) {
+      await allOff(); await sleep(d); await fresh(3); F.push(grab());
+      await on(); await sleep(d); await fresh(3); F.push(grab());
+    }
+    await allOff();
+    const [d1, l1, d2, l2] = F, { w, h } = l1, thr = num('thr'), P = [];
+    for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) {
+      const i = y * w + x, lo = Math.min(l1.g[i], l2.g[i]), hi = Math.max(d1.g[i], d2.g[i]);
+      if (lo - hi >= thr) P.push([x, y]); // acceso in entrambi i cicli e spento in entrambi: niente luci che lampeggiano
+    }
+    if (P.length < 3) { $('mst').textContent = 'Non vedo LED accesi: controlla esposizione e soglia.'; }
+    else {
+      const H = hull(P); let cx = 0, cy = 0; H.forEach(p => { cx += p[0]; cy += p[1]; }); cx /= H.length; cy /= H.length;
+      const m = Math.max(w, h) * 0.03;
+      const Hs = []; for (const p of H) { const q = Hs[Hs.length - 1]; if (!q || Math.hypot(p[0] - q[0], p[1] - q[1]) > Math.max(w, h) * 0.04) Hs.push(p); }
+      if (Hs.length > 3 && Math.hypot(Hs[0][0] - Hs[Hs.length - 1][0], Hs[0][1] - Hs[Hs.length - 1][1]) < Math.max(w, h) * 0.04) Hs.pop();
+      S.mask = (Hs.length >= 3 ? Hs : H).map(([x, y]) => { const dx = x - cx, dy = y - cy, l = Math.hypot(dx, dy) || 1; return [Math.min(1, Math.max(0, (x + dx * 0.08 + dx / l * m) / w)), Math.min(1, Math.max(0, (y + dy * 0.08 + dy / l * m) / h))]; });
+      S.maskEdit = false; ov.classList.remove('edit'); ovPts = null; save(); drawOverlay(); maskStatus();
+      $('mst').textContent += ' Creata dai LED accesi: puoi ritoccarla con "Disegna maschera".';
+    }
+  } catch (e) { $('mst').textContent = 'Errore: ' + e.message; }
+  await restore(); busy(false);
 }
 
 // ---------- scansione ----------
@@ -259,6 +369,7 @@ async function scan() {
   if (!S.stream) { $('sst').textContent = 'Avvia prima la fotocamera.'; return; }
   if (!S.base || !prior) { if (!(await connect())) { $('sst').textContent = 'Connetti prima WLED.'; return; } }
   const n = N(); if (!n) return;
+  if (S.maskEdit) toggleMask();
   busy(true); S.stop = false;
   try { wake = await navigator.wakeLock?.request('screen'); } catch (e) { }
   const tc = document.createElement('canvas'); tc.width = 320; tc.height = Math.round(320 * vid.videoHeight / vid.videoWidth);
@@ -280,7 +391,7 @@ async function scan() {
     else {
       const g = tc.getContext('2d'); g.fillStyle = '#59d38c';
       pts.forEach(p => { if (p) { g.beginPath(); g.arc(p[0] * tc.width / w, p[1] * tc.height / h, 2, 0, 7); g.fill(); } });
-      S.views.push({ w, h, pts: pts.map(p => p ? [Math.round(p[0] * 100) / 100, Math.round(p[1] * 100) / 100] : null), thumb: tc.toDataURL('image/jpeg', 0.6) });
+      S.views.push({ w, h, pts: pts.map(p => p ? [Math.round(p[0] * 100) / 100, Math.round(p[1] * 100) / 100] : null), thumb: tc.toDataURL('image/jpeg', 0.6), zoom: +(S.zoom || 1), mask: S.mask });
       save(); renderViews();
       $('sst').textContent = `Vista ${S.views.length} salvata: ${found}/${n} LED trovati.` + (found < n * 0.3 ? ' Pochi LED: abbassa l\'esposizione o la soglia, o avvicinati.' : ' Spostati di 20–40° e scansiona la prossima.');
     }
@@ -289,10 +400,10 @@ async function scan() {
   try { wake && wake.release(); } catch (e) { }
   busy(false);
 }
-function busy(b) { S.busy = b; ['bScan', 'bRec', 'bSweep', 'bConn', 'bAll'].forEach(i => $(i).disabled = b); $('bStop').disabled = !b; }
+function busy(b) { S.busy = b; ['bScan', 'bRec', 'bSweep', 'bConn', 'bAll', 'bMask', 'bAutoMask', 'bClearMask', 'zoom'].forEach(i => $(i).disabled = b); $('bStop').disabled = !b; }
 function renderViews() {
   const n = N();
-  $('views').innerHTML = S.views.map((v, i) => `<div class="v"><img alt="" src="${v.thumb || ''}"><div><span>Vista ${i + 1} · ${v.pts.filter(Boolean).length}/${v.pts.length}</span><button data-del="${i}">Elimina</button></div></div>`).join('');
+  $('views').innerHTML = S.views.map((v, i) => `<div class="v"><img alt="" src="${v.thumb || ''}"><div><span>Vista ${i + 1} · ${v.pts.filter(Boolean).length}/${v.pts.length}${v.zoom && v.zoom != 1 ? ' · ' + (+v.zoom).toFixed(1) + '×' : ''}</span><button data-del="${i}">Elimina</button></div></div>`).join('');
   $('bScan').textContent = `Scansiona vista ${S.views.length + 1}`;
 }
 $('views').addEventListener('click', e => {
@@ -308,7 +419,7 @@ function reconstruct() {
   const n = Math.max(...S.views.map(v => v.pts.length));
   const log = $('log'); log.hidden = false; log.textContent = 'Ricostruzione in corso…\n';
   busy(true); $('bStop').disabled = true;
-  const views = S.views.map(v => ({ w: v.w, h: v.h, pts: v.pts }));
+  const views = S.views.map(v => ({ w: v.w, h: v.h, pts: v.pts, zoom: v.zoom || 1 }));
   const opts = { fovDeg: num('fov'), interpolate: $('interp').checked };
   const done = (res, err) => {
     busy(false);
@@ -425,6 +536,10 @@ $('bAll').onclick = async () => { if (!S.base) setBase(); try { await api('/json
 $('bRestore').onclick = restore;
 $('bCam').onclick = startCam;
 $('exp').oninput = applyExposure;
+$('zoom').oninput = applyZoom;
+$('bMask').onclick = toggleMask;
+$('bAutoMask').onclick = autoMask;
+$('bClearMask').onclick = () => { S.mask = null; S.maskEdit = false; ov.classList.remove('edit'); save(); drawOverlay(); maskStatus(); };
 $('bri').oninput = () => $('briV').textContent = `(${$('bri').value})`;
 $('bScan').onclick = scan;
 $('bStop').onclick = () => { S.stop = true; };
@@ -441,7 +556,7 @@ if (!isSecureContext) {
 if (location.protocol === 'http:' && !$('ip').value) {
   fetch('/json/info', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(j => { if (j && j.leds) { $('ip').value = location.host; connect(); } }).catch(() => { });
 } else if ($('ip').value) setBase();
-renderViews(); drawV3();
+renderViews(); drawV3(); maskStatus();
 }
 </script>
 </body>

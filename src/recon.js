@@ -363,7 +363,7 @@ const RC = (() => {
     const f0 = (W0 / 2) / Math.tan((opts.fovDeg || 66) * Math.PI / 360);
     const obs = [...Array(nLeds)].map(() => []);
     views.forEach((vw, vi) => {
-      const s = W0 / Math.max(vw.w, vw.h);
+      const s = W0 / Math.max(vw.w, vw.h) / (vw.zoom || 1);
       vw.pts.forEach((p, j) => { if (p && j < nLeds) obs[j].push({ v: vi, u: (p[0] - vw.w / 2) * s, w: (p[1] - vw.h / 2) * s }); });
     });
     const st = { f: f0, cams: views.map(() => null), X: new Array(nLeds).fill(null), obs, ref: -1 };
