@@ -47,7 +47,7 @@ code{background:#0e1014;padding:1px 5px;border-radius:5px;font-size:13px;overflo
 <h2><b>1</b>WLED</h2>
 <div class="grid">
 <label>Indirizzo<input id="ip" placeholder="192.168.1.50" inputmode="url" autocomplete="off"></label>
-<label>Segmento<input id="seg" type="number" min="0" value="0"></label>
+<label>Segmento<select id="seg"><option value="0">0</option></select></label>
 <label>Numero LED<input id="leds" type="number" min="1" value="0"></label>
 </div>
 <div class="row"><button class="p" id="bConn">Connetti</button><button id="bAll">Accendi tutti</button><button id="bTest">Prova un LED</button><button id="bRestore">Ripristina WLED</button></div>
@@ -136,6 +136,7 @@ function load() {
   try {
     const d = JSON.parse(localStorage.getItem(LS) || 'null'); if (!d) return;
     cfgIds.forEach(i => { if (d.cfg && d.cfg[i] != null && d.cfg[i] !== '') $(i).value = d.cfg[i]; });
+    if (d.cfg && d.cfg.seg != null) S.savedSeg = +d.cfg.seg;
     S.views = d.views || []; S.result = d.result || null; S.mask = d.mask || null;
   } catch (e) { }
 }
@@ -168,16 +169,21 @@ async function connect() {
   wst('Connessione…');
   try {
     const info = await api('/json/info'), st = await api('/json/state');
-    const sg = (st.seg || []).find(s => s.id === segId());
+    const segs = (st.seg || []).filter(s => s.len > 0);
+    S.segs = segs;
+    const want = S.savedSeg != null && segs.some(s => s.id === S.savedSeg) ? S.savedSeg : (segs.some(s => s.id === st.mainseg) ? st.mainseg : (segs[0] ? segs[0].id : 0));
+    $('seg').innerHTML = segs.map(s => `<option value="${s.id}">${s.id}${s.n ? ' · ' + String(s.n).replace(/[<>&"]/g, '') : ''} (LED ${s.start}–${s.stop - 1})</option>`).join('') || '<option value="0">0</option>';
+    $('seg').value = want; S.savedSeg = want;
+    const sg = segs.find(s => s.id === want);
     const len = sg ? sg.len : info.leds.count;
-    if (!num('leds') || num('leds') > len) $('leds').value = len;
+    $('leds').value = len;
     prior = st;
     const warn = [];
     if (st.live) warn.push('sta ricevendo dati live (E1.31/DDP/Art-Net…)');
     if (st.pl >= 0) warn.push('ha una playlist attiva');
     if (st.udpn && st.udpn.recv) warn.push('riceve la sincronizzazione da altri WLED');
     S.warn = warn.length ? ' Nota: WLED ' + warn.join(', ') + '; durante la scansione verrà ignorato e poi ripristinato.' : '';
-    wst(`Connesso a ${info.name} (WLED ${info.ver}) · segmento ${segId()}: ${len} LED.` + S.warn, 'ok'); save(); return true;
+    wst(`Connesso a ${info.name} (WLED ${info.ver}) · segmento ${segId()}: ${len} LED` + (segs.length > 1 ? ` (${segs.length} segmenti: scegli quello giusto)` : '') + '.' + S.warn, 'ok'); save(); return true;
   } catch (e) {
     let msg = 'Connessione non riuscita (' + (e.name === 'AbortError' ? 'timeout' : e.message) + ').';
     if (S.cross && location.protocol === 'https:') {
@@ -548,6 +554,9 @@ $('bTest').onclick = async () => {
   if (!S.base || !prior) { if (!(await connect())) return; }
   try {
     await takeOver(); await allOff(); await lightOne(0);
+    const st = await api('/json/state'), sg = (st.seg || []).find(s => s.id === segId());
+    if (!sg) { wst(`WLED non ha un segmento ${segId()}: scegline un altro dall'elenco.`, 'bad'); return; }
+    if (!sg.frz || sg.fx !== 0) { wst(`WLED ha ignorato il comando sul segmento ${segId()} (effetto ${sg.fx}, congelato: ${sg.frz ? 'sì' : 'no'}). Segmenti presenti: ${(st.seg || []).map(s => s.id + ' (LED ' + s.start + '–' + (s.stop - 1) + ')').join(', ')}.`, 'bad'); return; }
     wst('Dovrebbe essere acceso solo il primo LED, bianco. Se le luci restano come prima, qualcosa scrive sui LED al posto dell\'API (vedi istruzioni in fondo). Premi "Ripristina WLED" per tornare allo stato di prima.', 'ok');
   } catch (e) { wst('Errore: ' + e.message, 'bad'); }
 };
@@ -563,6 +572,7 @@ $('bStop').onclick = () => { S.stop = true; };
 $('bRec').onclick = reconstruct;
 $('bSweep').onclick = sweep;
 cfgIds.forEach(i => $(i).addEventListener('change', save));
+$('seg').addEventListener('change', () => { S.savedSeg = segId(); const sg = (S.segs || []).find(s => s.id === segId()); if (sg) $('leds').value = sg.len; save(); });
 new ResizeObserver(drawV3).observe(c3);
 load(); $('briV').textContent = `(${$('bri').value})`;
 if (!isSecureContext) {
