@@ -89,6 +89,9 @@ code{background:#0e1014;padding:1px 5px;border-radius:5px;font-size:13px;overflo
 <pre id="log" hidden></pre>
 <div class="view3d" id="v3"><canvas id="c3"></canvas></div>
 <div class="info" id="info">Trascina per ruotare, pizzica per lo zoom, tocca un LED per accenderlo.</div>
+<div class="row"><input id="fixIdx" placeholder="LED da correggere, es. 120, 300-310" style="flex:1 1 200px;width:auto;margin:0" autocomplete="off"><button id="bFix">Rimuovi e interpola</button><button id="bUnfix">Ripristina</button></div>
+<div class="row"><label style="margin:0;display:flex;gap:6px;align-items:center">Soglia anomali <input id="outT" type="number" min="1.5" max="20" step="0.5" value="4" style="width:72px;margin:0"></label><button id="bFind">Trova anomali</button><button id="bFixAll">Correggi anomali</button><button id="bUndoAll">Annulla tutte</button></div>
+<div class="st" id="fst">Un LED fuori posto si rimuove e viene ricollocato tra i vicini della stessa catena. La soglia è in "passi LED": un LED è anomalo se dista più di così da entrambi i vicini.</div>
 <div class="row">
 <select id="axis" style="width:auto;margin:0"><option value="1">Asse verticale (Y)</option><option value="0">Asse X</option><option value="2">Asse Z</option></select>
 <button id="bSweep">Prova onda</button>
@@ -1050,10 +1053,12 @@ function drawV3() {
   c3.width = W * dpr; c3.height = H * dpr; g3.setTransform(dpr, 0, 0, dpr, 0, 0); g3.clearRect(0, 0, W, H);
   if (!S.result) { g3.fillStyle = '#9aa3b2'; g3.font = '14px system-ui'; g3.textAlign = 'center'; g3.fillText('Il modello 3D comparirà qui', W / 2, H / 2); return; }
   const L = S.result.leds, n = L.length;
-  let rad = 0; L.forEach(o => { if (o) rad = Math.max(rad, Math.hypot(...o.p)); }); rad = rad || 1;
+  const V = L.filter(Boolean), med = a => { const v = V.map(o => o.p[a]).sort((x, y) => x - y); return v.length ? v[v.length >> 1] : 0; };
+  const C0 = [med(0), med(1), med(2)];   // la vista ruota attorno al centro dei LED
+  const ds = V.map(o => Math.hypot(o.p[0] - C0[0], o.p[1] - C0[1], o.p[2] - C0[2])).sort((a, b) => a - b); let rad = ds.length ? ds[Math.floor((ds.length - 1) * 0.98)] : 1; rad = rad || 1; // il 2% più lontano (anomali) non conta per lo zoom
   const cy = Math.cos(V3.yaw), sy = Math.sin(V3.yaw), cp = Math.cos(V3.pitch), sp = Math.sin(V3.pitch);
   const sc = Math.min(W, H) * 0.42 / rad * V3.zoom, D = rad * 4;
-  const P = p => { const x = cy * p[0] + sy * p[2], z0 = -sy * p[0] + cy * p[2], y = cp * p[1] - sp * z0, z = sp * p[1] + cp * z0, f = D / (D - z); return [W / 2 + x * sc * f, H / 2 - y * sc * f, z]; };
+  const P = q => { const p = [q[0] - C0[0], q[1] - C0[1], q[2] - C0[2]]; const x = cy * p[0] + sy * p[2], z0 = -sy * p[0] + cy * p[2], y = cp * p[1] - sp * z0, z = sp * p[1] + cp * z0, f = D / (D - z); return [W / 2 + x * sc * f, H / 2 - y * sc * f, z]; };
   V3.proj = L.map(o => o ? P(o.p) : null);
   g3.strokeStyle = 'rgba(255,255,255,.14)'; g3.lineWidth = 1; g3.beginPath();
   const brk = new Set(S.result.breaks || []);
@@ -1065,6 +1070,8 @@ function drawV3() {
     const q = V3.proj[i], col = `hsl(${i / n * 300},90%,62%)`;
     g3.beginPath(); g3.arc(q[0], q[1], 3.2, 0, 7);
     if (L[i].interp) { g3.strokeStyle = col; g3.stroke(); } else { g3.fillStyle = col; g3.fill(); }
+    if (L[i].fix) { g3.strokeStyle = '#fff'; g3.lineWidth = 1; g3.beginPath(); g3.arc(q[0], q[1], 5.5, 0, 7); g3.stroke(); }
+    if (V3.out && V3.out.has(i)) { g3.strokeStyle = '#ff4d5e'; g3.lineWidth = 2; g3.beginPath(); g3.arc(q[0], q[1], 7, 0, 7); g3.stroke(); }
   }
   if (V3.sel >= 0 && V3.proj[V3.sel]) { const q = V3.proj[V3.sel]; g3.strokeStyle = '#fff'; g3.lineWidth = 2; g3.beginPath(); g3.arc(q[0], q[1], 9, 0, 7); g3.stroke(); }
 }
@@ -1091,9 +1098,93 @@ async function select(i) {
   V3.sel = i; drawV3();
   if (i < 0) { $('info').textContent = 'Nessun LED selezionato.'; return; }
   const o = S.result.leds[i], f = v => v.toFixed(2);
-  $('info').textContent = `LED ${i} · x ${f(o.p[0])} y ${f(o.p[1])} z ${f(o.p[2])}` + (o.interp ? ' · interpolato' : ` · errore ${o.err.toFixed(1)} px · ${o.views} viste`);
+  $('info').textContent = `LED ${i} · x ${f(o.p[0])} y ${f(o.p[1])} z ${f(o.p[2])}` + (o.fix ? ' · corretto a mano' : o.interp ? ' · interpolato' : ` · errore ${o.err.toFixed(1)} px · ${o.views} viste`);
+  $('fixIdx').value = String(i);
   if (S.base && !S.busy) { try { const L = resultSegs(); await takeOver(L); await allOff(L); await lightPhys(physOf(i), 'FFFFFF', L); } catch (e) { } }
 }
+// ---------- correzione LED fuori posto ----------
+function parseIdx(t, n) {
+  const out = new Set();
+  for (const part of String(t).split(/[,;\s]+/)) {
+    const m = part.match(/^(\d+)(?:-(\d+))?$/); if (!m) continue;
+    let a = +m[1], b = m[2] != null ? +m[2] : a; if (a > b) [a, b] = [b, a];
+    for (let i = a; i <= b && i < n; i++) out.add(i);
+  }
+  return [...out];
+}
+// i LED "buoni" fanno da riferimento; quelli corretti (fix) si ricalcolano tra i buoni più vicini della stessa catena
+function reinterp() {
+  const L = S.result.leds, n = L.length, brk = S.result.breaks || [];
+  const good = i => L[i] && !L[i].fix && !L[i].interp;
+  const sameChain = (a, b) => !brk.some(x => x > Math.min(a, b) && x <= Math.max(a, b));
+  const nrm = v => { const l = Math.hypot(...v) || 1; return v.map(x => x / l); };
+  for (let i = 0; i < n; i++) {
+    if (!L[i] || !L[i].fix) continue;
+    let a = i - 1; while (a >= 0 && !good(a)) a--;
+    let b = i + 1; while (b < n && !good(b)) b++;
+    const okA = a >= 0 && sameChain(a, i), okB = b < n && sameChain(i, b);
+    let p = null;
+    if (okA && okB) { const t = (i - a) / (b - a); p = L[a].p.map((v, k) => v + (L[b].p[k] - v) * t); }
+    else if (okA || okB) { // solo da un lato: prosegue la direzione dei due LED buoni più vicini
+      const c = okA ? a : b, dir = okA ? -1 : 1; let c2 = c + dir; while (c2 >= 0 && c2 < n && !good(c2)) c2 += dir;
+      const st = c2 >= 0 && c2 < n && sameChain(c, c2) ? L[c].p.map((v, k) => (v - L[c2].p[k]) / Math.abs(c - c2)) : [0, 0, 0];
+      p = L[c].p.map((v, k) => v + st[k] * Math.abs(i - c));
+    }
+    if (p) { L[i].p = p; L[i].n = nrm([p[0], 0, p[2]]); }
+  }
+}
+function fixLeds(list) {
+  const L = S.result.leds; let k = 0;
+  for (const i of list) {
+    if (L[i] && L[i].fix) continue;
+    if (L[i]) { L[i].orig = { p: L[i].p, n: L[i].n, interp: !!L[i].interp }; L[i].fix = true; L[i].interp = true; }
+    else L[i] = { p: [0, 0, 0], n: [0, 1, 0], err: 0, views: 0, interp: true, fix: true, orig: null };   // LED mai trovato: lo si aggiunge
+    k++;
+  }
+  reinterp();
+  for (const i of list) if (L[i] && L[i].fix && L[i].orig === null && L[i].p.every(v => v === 0)) L[i] = null; // nessun vicino utile
+  return k;
+}
+function unfixLeds(list) {
+  const L = S.result.leds; let k = 0;
+  for (const i of list) { const o = L[i]; if (!o || !o.fix) continue; if (o.orig) L[i] = { ...o, p: o.orig.p, n: o.orig.n, interp: o.orig.interp, fix: false, orig: undefined }; else L[i] = null; k++; }
+  reinterp(); return k;
+}
+function findOutliers() {
+  const L = S.result.leds, n = L.length, T = num('outT') || 4, brk = new Set(S.result.breaks || []), out = new Set();
+  const good = i => i >= 0 && i < n && L[i] && !L[i].fix && !L[i].interp;
+  const dist = (a, b) => Math.hypot(...L[a].p.map((v, k) => v - L[b].p[k]));
+  for (let i = 0; i < n; i++) {
+    if (!good(i)) continue;
+    const ds = [];
+    if (good(i - 1) && !brk.has(i)) ds.push(dist(i, i - 1));
+    if (good(i + 1) && !brk.has(i + 1)) ds.push(dist(i, i + 1));
+    if (ds.length && Math.min(...ds) > T) out.add(i);   // la scala è "1 = distanza tipica tra LED consecutivi"
+  }
+  return out;
+}
+function afterFix(msg) { save(); drawV3(); renderGrid(); $('fst').textContent = msg; }
+$('bFix').onclick = () => {
+  if (!S.result) return; const list = parseIdx($('fixIdx').value, S.result.leds.length);
+  if (!list.length) { $('fst').textContent = 'Scrivi i numeri dei LED (es. 120, 300-310) o tocca un LED nella vista 3D.'; return; }
+  const k = fixLeds(list); V3.out = null; afterFix(`${k} LED rimossi e reinterpolati.` + (list.length > k ? ` ${list.length - k} erano già corretti.` : ''));
+};
+$('bUnfix').onclick = () => { if (!S.result) return; const k = unfixLeds(parseIdx($('fixIdx').value, S.result.leds.length)); afterFix(`${k} LED riportati alla posizione misurata.`); };
+$('bFind').onclick = () => {
+  if (!S.result) return; V3.out = findOutliers(); drawV3();
+  const a = [...V3.out]; $('fst').textContent = a.length ? `${a.length} LED anomali (cerchiati in rosso): ${a.slice(0, 40).join(', ')}${a.length > 40 ? '…' : ''}` : 'Nessun LED anomalo con questa soglia.';
+  if (a.length) $('fixIdx').value = a.join(', ');
+};
+$('bFixAll').onclick = () => {
+  if (!S.result) return; let tot = 0;
+  for (let pass = 0; pass < 3; pass++) { const o = [...findOutliers()]; if (!o.length) break; tot += fixLeds(o); }
+  V3.out = null; afterFix(tot ? `${tot} LED anomali rimossi e reinterpolati.` : 'Nessun LED anomalo con questa soglia.');
+};
+$('bUndoAll').onclick = () => {
+  if (!S.result) return; const all = S.result.leds.map((o, i) => o && o.fix ? i : -1).filter(i => i >= 0);
+  const k = unfixLeds(all); V3.out = null; afterFix(`${k} correzioni annullate.`);
+};
+
 async function sweep() {
   if (!S.result || S.busy) return;
   if (!S.base || !prior) { if (!(await connect())) return; }
