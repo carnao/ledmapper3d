@@ -1,0 +1,98 @@
+# Compila il firmware WLED (ramo main) con gli usermod di questo repo e lo pubblica in una Release.
+# Avvio: Actions → "Firmware WLED" → Run workflow (oppure push in wled-usermod/).
+name: Firmware WLED
+
+on:
+  workflow_dispatch:
+    inputs:
+      board:
+        description: Ambiente PlatformIO della scheda
+        default: esp32dev
+      wled_ref:
+        description: Branch, tag o commit di WLED
+        default: main
+  push:
+    paths: ['wled-usermod/**', '.github/workflows/firmware.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      BOARD: ${{ inputs.board || 'esp32dev' }}
+      WLED_REF: ${{ inputs.wled_ref || 'main' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Scarica WLED
+        run: |
+          git clone --depth 50 https://github.com/wled/WLED.git wled
+          cd wled && git checkout "$WLED_REF" && echo "WLED_SHA=$(git rev-parse --short HEAD)" >> $GITHUB_ENV
+
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ env.BOARD }}-${{ hashFiles('wled/platformio.ini') }}
+          restore-keys: pio-${{ env.BOARD }}-
+
+      - name: Usermod e configurazione
+        run: |
+          UM="audioreactive_v1"
+          for d in wled-usermod/*/; do
+            n=$(basename "$d"); cp -r "$d" "wled/usermods/$n"; UM="$UM $n"
+          done
+          # patch di audioreactive per lo spettro completo di spectral_fx (se presente)
+          if [ -f wled/usermods/spectral_fx/patch_audioreactive.py ]; then
+            (cd wled && python3 usermods/spectral_fx/patch_audioreactive.py)
+          fi
+          cat > wled/platformio_override.ini <<INI
+          [platformio]
+          default_envs = fw
+
+          [env:fw]
+          extends = env:${BOARD}
+          custom_usermods = ${UM}
+          INI
+          sed -i 's/^ *//' wled/platformio_override.ini
+          cat wled/platformio_override.ini
+          echo "USERMODS=${UM}" >> $GITHUB_ENV
+
+      - name: Compila
+        run: |
+          pip install -q platformio
+          cd wled && npm ci --no-audit --no-fund && pio run -e fw
+
+      - name: Prepara i file
+        run: |
+          B=wled/.pio/build/fw; N="WLED_${WLED_SHA}_${BOARD}_$(date +%Y%m%d-%H%M)"
+          mkdir out
+          cp $B/firmware.bin "out/${N}_OTA.bin"
+          BOOT=$(find ~/.platformio/packages -name boot_app0.bin -path '*partitions*' | head -1)
+          python3 -m pip install -q esptool
+          if [ -f $B/bootloader.bin ] && [ -n "$BOOT" ]; then
+            python3 -m esptool --chip esp32 merge-bin -o "out/${N}_FULL.bin" --flash-mode dio --flash-freq 40m --flash-size 4MB \
+              0x1000 $B/bootloader.bin 0x8000 $B/partitions.bin 0xe000 "$BOOT" 0x10000 $B/firmware.bin || true
+          fi
+          python3 -m esptool image-info "out/${N}_OTA.bin" | grep -iE "valid|checksum" || true
+          (cd out && sha256sum *.bin > SHA256.txt && cat SHA256.txt)
+          strings $B/firmware.bin | grep -oE "^3D [A-Za-z ]+@|^(Spectral|Spectrogram|Multi-band)[A-Za-z0-9 ]*@" | sort -u > out/effetti.txt || true
+          cat out/effetti.txt
+          echo "NAME=${N}" >> $GITHUB_ENV
+
+      - uses: actions/upload-artifact@v4
+        with: { name: firmware, path: out/ }
+
+      - name: Release
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          TAG="fw-$(date +%Y%m%d-%H%M%S)"
+          gh release create "$TAG" out/* --title "Firmware WLED ${BOARD} $(date +%d/%m/%Y\ %H:%M)" \
+            --notes "WLED ${WLED_REF} (${WLED_SHA}), scheda ${BOARD}, usermod: ${USERMODS}.
+          _OTA.bin: da caricare in WLED → Config → Security & Updates → Manual OTA update.
+          _FULL.bin: immagine completa per il primo flash via USB (indirizzo 0x0)."
