@@ -130,6 +130,7 @@ code{background:#0e1014;padding:1px 5px;border-radius:5px;font-size:13px;overflo
 <li>Stanza buia, esposizione bassa: ogni LED deve essere un puntino netto.</li>
 <li>Stesso orientamento del telefono in tutte le viste. Lo zoom può cambiare tra una vista e l'altra (l'app ne tiene conto), ma non durante una scansione.</li>
 <li>Se con "Prova un LED" le luci non cambiano: un usermod o un effetto audio che scrive direttamente sui LED (non come effetto del segmento) sovrascrive l'API. Disattivalo o fagli rispettare il segmento congelato (<code>seg.freeze</code>).</li>
+<li>Con più segmenti scegli "Tutti i segmenti": ogni vista deve contenere tutti i LED da mappare, altrimenti le viste non si possono combinare tra loro.</li>
 <li>Durante scansione, maschera e prove gli altri segmenti vengono spenti e poi riportati com'erano.</li>
 <li>La maschera esclude lampade, schermi e riflessi: rifalla a ogni vista, perché l'inquadratura cambia.</li>
 <li>Ogni LED deve comparire in almeno 2 viste; i LED non devono muoversi tra una vista e l'altra.</li>
@@ -582,6 +583,7 @@ const RC = (() => {
       const r = pnp(X3, xy, st.f, thr * 1.5, rnd, seeds);
       tried.add(cand);
       if (!r || r.n < 8) { log(`Vista ${cand + 1}: posizione non stimabile (${r ? r.n : 0} LED coerenti)`); continue; }
+      if (r.n < cn * 0.4) { log(`Vista ${cand + 1} esclusa: solo ${r.n} LED su ${cn} sono coerenti con le altre viste. Probabilmente non inquadra gli stessi LED (un altro segmento?) o l'oggetto si è mosso.`); continue; }
       st.cams[cand] = r.cam; log(`Vista ${cand + 1} aggiunta (${r.n}/${cn} LED coerenti)`);
       bundle(st, { iters: 20 });
       triAll(1);
@@ -601,6 +603,8 @@ const RC = (() => {
       bundle(st, { iters: 50, refineF: opts.refineF !== false && nReg >= 3 });
       log(`Rifinitura ${pass + 1}: ${removed} osservazioni scartate, focale ${st.f.toFixed(0)} px`);
     }
+    const excl = st.cams.map((c, i) => c ? -1 : i).filter(i => i >= 0);
+    if (excl.length) log(`Viste non usate: ${excl.map(i => i + 1).join(', ')}.`);
     return finish(st, nLeds, opts);
   }
 
@@ -625,16 +629,16 @@ const RC = (() => {
       out.push({ p: scl(sub(P[j], c), 1 / s), n: scl(nv, 1 / nn), err: k ? err / k : 0, views: k, interp: false });
     }
     const cams = camC.map(p => p ? scl(sub(p, c), 1 / s) : null);
-    if (opts.interpolate !== false) interpolate(out);
+    if (opts.interpolate !== false) interpolate(out, opts.breaks || []);
     return { leds: out, cams, f: st.f, found: out.filter(o => o && !o.interp).length };
   }
 
-  function interpolate(out) {
+  function interpolate(out, breaks) { // breaks: primo LED di ogni segmento: non si interpola a cavallo
     const n = out.length; let i = 0;
     while (i < n) {
       if (out[i]) { i++; continue; }
       let a = i - 1, b = i; while (b < n && !out[b]) b++;
-      if (a >= 0 && b < n && b - a <= 8) {
+      if (a >= 0 && b < n && b - a <= 8 && !breaks.some(x => x > a && x <= b)) {
         for (let k = a + 1; k < b; k++) {
           const t = (k - a) / (b - a), A = out[a], B = out[b];
           const nn = add(scl(A.n, 1 - t), scl(B.n, t));
@@ -669,8 +673,8 @@ function save() {
 function load() {
   try {
     const d = JSON.parse(localStorage.getItem(LS) || 'null'); if (!d) return;
-    cfgIds.forEach(i => { if (d.cfg && d.cfg[i] != null && d.cfg[i] !== '') $(i).value = d.cfg[i]; });
-    if (d.cfg && d.cfg.seg != null) S.savedSeg = +d.cfg.seg;
+    cfgIds.forEach(i => { if (i !== 'seg' && d.cfg && d.cfg[i] != null && d.cfg[i] !== '') $(i).value = d.cfg[i]; });
+    if (d.cfg && d.cfg.seg != null) S.savedSeg = d.cfg.seg === 'all' ? 'all' : +d.cfg.seg;
     S.views = d.views || []; S.result = d.result || null; S.mask = d.mask || null;
   } catch (e) { }
 }
@@ -690,16 +694,35 @@ async function api(path, body) {
   try { const r = await fetch(S.base + path, o); if (!r.ok) throw new Error('HTTP ' + r.status); return await r.json(); }
   finally { clearTimeout(tm); }
 }
-const segId = () => num('seg') || 0;
+const ALL = -1;
+const segId = () => $('seg').value === 'all' ? ALL : (num('seg') || 0);
 const N = () => Math.max(0, num('leds') | 0);
 // prende il controllo: ferma playlist ed effetto, ignora dati live e sincronizzazione UDP
 // gli altri segmenti vengono spenti (on:false) e riaccesi da restore()
-const takeOver = () => {
-  const me = segId(), others = ((prior && prior.seg) || []).filter(s => s.id !== me && s.len > 0).map(s => ({ id: s.id, on: false }));
-  return api('/json/state', { on: true, bri: num('bri'), tt: 0, lor: 2, udpn: { rgrp: 0, nn: true }, seg: [{ id: me, on: true, fx: 0, frz: false }, ...others] });
+// segmenti su cui lavorare: [{id, start, len}] (start = primo LED fisico)
+function scanSegs() {
+  const segs = S.segs || [];
+  if (segId() === ALL) return segs.map(s => ({ id: s.id, start: s.start, len: s.len }));
+  const sg = segs.find(s => s.id === segId());
+  return [{ id: segId(), start: sg ? sg.start : 0, len: N() }];
+}
+// segmenti che contengono i LED del risultato
+function resultSegs() {
+  if (!S.result || !S.result.phys) return scanSegs();
+  const n = S.result.leds.length, L = (S.segs || []).filter(s => s.start < n).map(s => ({ id: s.id, start: s.start, len: s.len }));
+  return L.length ? L : scanSegs();
+}
+const takeOver = (L = scanSegs()) => {
+  const ids = new Set(L.map(s => s.id)), others = ((prior && prior.seg) || []).filter(s => !ids.has(s.id) && s.len > 0).map(s => ({ id: s.id, on: false }));
+  return api('/json/state', { on: true, bri: num('bri'), tt: 0, lor: 2, udpn: { rgrp: 0, nn: true }, seg: [...L.map(s => ({ id: s.id, on: true, fx: 0, frz: false })), ...others] });
 };
-const allOff = () => api('/json/state', { on: true, bri: num('bri'), tt: 0, seg: { id: segId(), i: [0, N(), '000000'] } });
-const lightOne = (k, col = 'FFFFFF') => api('/json/state', { tt: 0, seg: { id: segId(), i: [0, N(), '000000', k, col] } });
+const allOff = (L = scanSegs()) => api('/json/state', { on: true, bri: num('bri'), tt: 0, seg: L.map(s => ({ id: s.id, i: [0, s.len, '000000'] })) });
+const allOn = (L = scanSegs()) => api('/json/state', { tt: 0, seg: L.map(s => ({ id: s.id, i: [0, s.len, 'FFFFFF'] })) });
+// accende solo il LED fisico p
+function lightPhys(p, col = 'FFFFFF', L = scanSegs()) {
+  let done = false;
+  return api('/json/state', { tt: 0, seg: L.map(s => { const i = [0, s.len, '000000']; if (!done && p >= s.start && p < s.start + s.len) { i.push(p - s.start, col); done = true; } return { id: s.id, i }; }) });
+}
 function wst(t, cls) { $('wst').textContent = t; $('wst').className = 'st ' + (cls || ''); }
 let prior = null;
 async function connect() {
@@ -709,12 +732,14 @@ async function connect() {
     const info = await api('/json/info'), st = await api('/json/state');
     const segs = (st.seg || []).filter(s => s.len > 0);
     S.segs = segs;
-    const want = S.savedSeg != null && segs.some(s => s.id === S.savedSeg) ? S.savedSeg : (segs.some(s => s.id === st.mainseg) ? st.mainseg : (segs[0] ? segs[0].id : 0));
-    $('seg').innerHTML = segs.map(s => `<option value="${s.id}">${s.id}${s.n ? ' · ' + String(s.n).replace(/[<>&"]/g, '') : ''} (LED ${s.start}–${s.stop - 1})</option>`).join('') || '<option value="0">0</option>';
-    $('seg').value = want; S.savedSeg = want;
-    const sg = segs.find(s => s.id === want);
-    const len = sg ? sg.len : info.leds.count;
-    $('leds').value = len;
+    const multi = segs.length > 1;
+    const want = multi && (S.savedSeg == null || S.savedSeg === 'all') ? 'all'
+      : S.savedSeg != null && segs.some(s => s.id === S.savedSeg) ? S.savedSeg : (segs.some(s => s.id === st.mainseg) ? st.mainseg : (segs[0] ? segs[0].id : 0));
+    const tot = segs.reduce((a, s) => a + s.len, 0);
+    $('seg').innerHTML = (multi ? `<option value="all">Tutti i segmenti (${tot} LED)</option>` : '') + (segs.map(s => `<option value="${s.id}">${s.id}${s.n ? ' · ' + String(s.n).replace(/[<>&"]/g, '') : ''} (LED ${s.start}–${s.stop - 1})</option>`).join('') || '<option value="0">0</option>');
+    $('seg').value = String(want); S.savedSeg = want;
+    syncLeds();
+    const len = num('leds') || info.leds.count;
     prior = st;
     const warn = [];
     if (st.live) warn.push('sta ricevendo dati live (E1.31/DDP/Art-Net…)');
@@ -722,7 +747,7 @@ async function connect() {
     if (st.udpn && st.udpn.recv) warn.push('riceve la sincronizzazione da altri WLED');
     S.matrix = !!(info.leds && info.leds.matrix);
     S.warn = (warn.length ? ' Nota: WLED ' + warn.join(', ') + '; durante la scansione verrà ignorato e poi ripristinato.' : '') + (S.matrix ? ' WLED è in modalità 2D (matrice/ledmap): per una nuova scansione rimuovi prima la ledmap (sezione 5).' : '');
-    wst(`Connesso a ${info.name} (WLED ${info.ver}) · segmento ${segId()}: ${len} LED` + (segs.length > 1 ? ` (${segs.length} segmenti: scegli quello giusto)` : '') + '.' + S.warn, 'ok'); save(); return true;
+    wst(`Connesso a ${info.name} (WLED ${info.ver}) · ` + (segId() === ALL ? `tutti i ${segs.length} segmenti: ${len} LED` : `segmento ${segId()}: ${len} LED`) + '.' + S.warn, 'ok'); save(); return true;
   } catch (e) {
     let msg = 'Connessione non riuscita (' + (e.name === 'AbortError' ? 'timeout' : e.message) + ').';
     if (S.cross && location.protocol === 'https:') {
@@ -735,8 +760,14 @@ async function connect() {
     wst(msg, 'bad'); return false;
   }
 }
+function syncLeds() {
+  const all = segId() === ALL, L = S.segs || [];
+  if (all) $('leds').value = L.reduce((a, s) => a + s.len, 0);
+  else { const sg = L.find(s => s.id === segId()); if (sg) $('leds').value = sg.len; }
+  $('leds').disabled = all;
+}
 async function restore() {
-  if (!prior) { try { await api('/json/state', { seg: { id: segId(), frz: false } }); } catch (e) { } return; }
+  if (!prior) { try { await api('/json/state', { seg: scanSegs().map(s => ({ id: s.id, frz: false })) }); } catch (e) { } return; }
   const p = JSON.parse(JSON.stringify(prior)); p.tt = 0; p.lor = prior.lor || 0;
   if (p.udpn) { p.udpn = { rgrp: prior.udpn.rgrp, sgrp: prior.udpn.sgrp, send: prior.udpn.send, nn: true }; }
   if (Array.isArray(p.seg)) p.seg.forEach(s => s.frz = false);
@@ -891,7 +922,7 @@ async function autoMask() {
   try {
     const d = num('delay') + 250;
     await takeOver();
-    const on = () => api('/json/state', { tt: 0, seg: { id: segId(), i: [0, N(), 'FFFFFF'] } });
+    const on = () => allOn();
     const F = [];
     for (let k = 0; k < 2; k++) {
       await allOff(); await sleep(d); await fresh(3); F.push(grab());
@@ -923,7 +954,11 @@ async function scan() {
   if (S.busy) return;
   if (!S.stream) { $('sst').textContent = 'Avvia prima la fotocamera.'; return; }
   if (!S.base || !prior) { if (!(await connect())) { $('sst').textContent = 'Connetti prima WLED.'; return; } }
-  const n = N(); if (!n) return;
+  const L = scanSegs(), seen = new Set(), phys = [];
+  L.forEach(sg => { for (let k = 0; k < sg.len; k++) { const p = sg.start + k; if (!seen.has(p)) { seen.add(p); phys.push(p); } } });
+  phys.sort((a, b) => a - b);
+  if (!phys.length) return;
+  const base = phys[0], n = phys[phys.length - 1] - base + 1, tot = phys.length;
   if (S.maskEdit) toggleMask();
   busy(true); S.stop = false;
   try { wake = await navigator.wakeLock?.request('screen'); } catch (e) { }
@@ -933,12 +968,13 @@ async function scan() {
   try {
     await takeOver(); await allOff(); await sleep(delay + 200); await fresh(3);
     let dark = grab(); const w = dark.w, h = dark.h, pts = new Array(n).fill(null); let found = 0;
-    for (let k = 0; k < n && !S.stop; k++) {
-      if (k && k % 32 === 0) { await allOff(); await sleep(delay); await fresh(2); dark = grab(); }
-      await lightOne(k); await sleep(delay); await fresh(2);
-      const p = detect(grab(), dark, thr); pts[k] = p; if (p) found++;
-      $('prog').style.width = ((k + 1) / n * 100) + '%';
-      $('sst').textContent = `LED ${k + 1}/${n} · trovati ${found}`;
+    for (let j = 0; j < tot && !S.stop; j++) {
+      if (j && j % 32 === 0) { await allOff(); await sleep(delay); await fresh(2); dark = grab(); }
+      const pp = phys[j];
+      await lightPhys(pp); await sleep(delay); await fresh(2);
+      const p = detect(grab(), dark, thr); pts[pp - base] = p; if (p) found++;
+      $('prog').style.width = ((j + 1) / tot * 100) + '%';
+      $('sst').textContent = `LED ${j + 1}/${tot} · trovati ${found}`;
       drawOverlay(pts, w, h, p);
     }
     await allOff().catch(() => { });
@@ -946,9 +982,9 @@ async function scan() {
     else {
       const g = tc.getContext('2d'); g.fillStyle = '#59d38c';
       pts.forEach(p => { if (p) { g.beginPath(); g.arc(p[0] * tc.width / w, p[1] * tc.height / h, 2, 0, 7); g.fill(); } });
-      S.views.push({ w, h, pts: pts.map(p => p ? [Math.round(p[0] * 100) / 100, Math.round(p[1] * 100) / 100] : null), thumb: tc.toDataURL('image/jpeg', 0.6), zoom: +(S.zoom || 1), mask: S.mask });
+      S.views.push({ w, h, pts: pts.map(p => p ? [Math.round(p[0] * 100) / 100, Math.round(p[1] * 100) / 100] : null), thumb: tc.toDataURL('image/jpeg', 0.6), zoom: +(S.zoom || 1), mask: S.mask, base, ranges: L.map(sg => [sg.id, sg.start, sg.len]) });
       save(); renderViews();
-      $('sst').textContent = `Vista ${S.views.length} salvata: ${found}/${n} LED trovati.` + (found < n * 0.3 ? ' Pochi LED: abbassa l\'esposizione o la soglia, o avvicinati.' : ' Spostati di 20–40° e scansiona la prossima.');
+      $('sst').textContent = `Vista ${S.views.length} salvata: ${found}/${tot} LED trovati.` + (found < tot * 0.3 ? ' Pochi LED: abbassa l\'esposizione o la soglia, o avvicinati.' : ' Spostati di 20–40° e scansiona la prossima.');
     }
   } catch (e) { $('sst').textContent = 'Errore durante la scansione: ' + e.message; }
   await restore();
@@ -958,7 +994,7 @@ async function scan() {
 function busy(b) { S.busy = b; ['bScan', 'bRec', 'bSweep', 'bConn', 'bAll', 'bUp', 'bRm', 'bMask', 'bAutoMask', 'bClearMask', 'zoom'].forEach(i => $(i).disabled = b); $('bStop').disabled = !b; }
 function renderViews() {
   const n = N();
-  $('views').innerHTML = S.views.map((v, i) => `<div class="v"><img alt="" src="${v.thumb || ''}"><div><span>Vista ${i + 1} · ${v.pts.filter(Boolean).length}/${v.pts.length}${v.zoom && v.zoom != 1 ? ' · ' + (+v.zoom).toFixed(1) + '×' : ''}</span><button data-del="${i}">Elimina</button></div></div>`).join('');
+  $('views').innerHTML = S.views.map((v, i) => `<div class="v"><img alt="" src="${v.thumb || ''}"><div><span>Vista ${i + 1} · ${v.pts.filter(Boolean).length}/${v.ranges ? v.ranges.reduce((a, r) => a + r[2], 0) : v.pts.length}${v.ranges ? (v.ranges.length > 1 ? ' · tutti' : ' · seg ' + v.ranges[0][0]) : ' · seg ?'}${v.zoom && v.zoom != 1 ? ' · ' + (+v.zoom).toFixed(1) + '×' : ''}</span><button data-del="${i}">Elimina</button></div></div>`).join('');
   $('bScan').textContent = `Scansiona vista ${S.views.length + 1}`;
 }
 $('views').addEventListener('click', e => {
@@ -971,14 +1007,26 @@ $('views').addEventListener('click', e => {
 const rcSrc = $('rc').textContent;
 function reconstruct() {
   if (S.views.length < 2) { $('info').textContent = 'Servono almeno 2 viste.'; return; }
-  const n = Math.max(...S.views.map(v => v.pts.length));
+  const n = Math.max(...S.views.map(v => (v.base || 0) + v.pts.length));
+  const legacy = S.views.some(v => v.base == null);
   const log = $('log'); log.hidden = false; log.textContent = 'Ricostruzione in corso…\n';
   busy(true); $('bStop').disabled = true;
-  const views = S.views.map(v => ({ w: v.w, h: v.h, pts: v.pts, zoom: v.zoom || 1 }));
-  const opts = { fovDeg: num('fov'), interpolate: $('interp').checked };
+  // indici fisici: ogni vista viene spostata di "base"
+  const views = S.views.map(v => { const pts = new Array(n).fill(null); v.pts.forEach((p, k) => { if (p) pts[(v.base || 0) + k] = p; }); return { w: v.w, h: v.h, pts, zoom: v.zoom || 1 }; });
+  const breaks = [...new Set(S.views.flatMap(v => (v.ranges || []).map(r => r[1])).filter(x => x > 0))].sort((a, b) => a - b);
+  const opts = { fovDeg: num('fov'), interpolate: $('interp').checked, breaks };
+  // viste senza LED in comune con le altre (es. scansionate su segmenti diversi)
+  const sets = views.map(v => v.pts.map((p, i) => p ? i : -1).filter(i => i >= 0));
+  views.forEach((v, a) => {
+    const A = new Set(sets[a]); let best = 0;
+    views.forEach((_, b) => { if (b !== a) best = Math.max(best, sets[b].filter(i => A.has(i)).length); });
+    if (best < 12) log.textContent += `Attenzione: la vista ${a + 1} non ha LED in comune con le altre (${best}). Le viste vanno fatte sugli stessi LED: scansiona tutti i segmenti insieme.\n`;
+  });
+  if (legacy) log.textContent += 'Nota: alcune viste sono di una versione precedente e non dicono a quale segmento appartengono. Se sono state fatte su segmenti diversi non si possono combinare: rifai le scansioni scegliendo "Tutti i segmenti".\n';
   const done = (res, err) => {
     busy(false);
     if (err) { log.textContent += '\nErrore: ' + err; return; }
+    res.phys = !legacy; res.breaks = breaks;
     S.result = res; autoSize(); save(); V3.sel = -1; drawV3(); renderGrid();
     const ni = res.leds.filter(o => o && o.interp).length, errs = res.leds.filter(o => o && !o.interp).map(o => o.err).sort((a, b) => a - b);
     log.textContent += `\nFatto: ${res.found}/${n} LED posizionati` + (ni ? `, ${ni} interpolati` : '') + `. Errore mediano ${(errs[errs.length >> 1] || 0).toFixed(2)} px.`;
@@ -1008,7 +1056,8 @@ function drawV3() {
   const P = p => { const x = cy * p[0] + sy * p[2], z0 = -sy * p[0] + cy * p[2], y = cp * p[1] - sp * z0, z = sp * p[1] + cp * z0, f = D / (D - z); return [W / 2 + x * sc * f, H / 2 - y * sc * f, z]; };
   V3.proj = L.map(o => o ? P(o.p) : null);
   g3.strokeStyle = 'rgba(255,255,255,.14)'; g3.lineWidth = 1; g3.beginPath();
-  for (let i = 0; i + 1 < n; i++) { const a = V3.proj[i], b = V3.proj[i + 1]; if (a && b) { g3.moveTo(a[0], a[1]); g3.lineTo(b[0], b[1]); } }
+  const brk = new Set(S.result.breaks || []);
+  for (let i = 0; i + 1 < n; i++) { const a = V3.proj[i], b = V3.proj[i + 1]; if (a && b && !brk.has(i + 1)) { g3.moveTo(a[0], a[1]); g3.lineTo(b[0], b[1]); } }
   g3.stroke();
   (S.result.cams || []).forEach((c, i) => { if (!c) return; const q = P(c); g3.strokeStyle = '#9aa3b2'; g3.strokeRect(q[0] - 5, q[1] - 5, 10, 10); g3.fillStyle = '#9aa3b2'; g3.font = '11px system-ui'; g3.textAlign = 'left'; g3.fillText(String(i + 1), q[0] + 7, q[1] + 4); });
   const order = V3.proj.map((q, i) => i).filter(i => V3.proj[i]).sort((a, b) => V3.proj[a][2] - V3.proj[b][2]);
@@ -1043,7 +1092,7 @@ async function select(i) {
   if (i < 0) { $('info').textContent = 'Nessun LED selezionato.'; return; }
   const o = S.result.leds[i], f = v => v.toFixed(2);
   $('info').textContent = `LED ${i} · x ${f(o.p[0])} y ${f(o.p[1])} z ${f(o.p[2])}` + (o.interp ? ' · interpolato' : ` · errore ${o.err.toFixed(1)} px · ${o.views} viste`);
-  if (S.base && !S.busy) { try { await takeOver(); await api('/json/state', { on: true, bri: num('bri'), tt: 0, seg: { id: segId(), i: [0, N(), '000000', i, 'FFFFFF'] } }); } catch (e) { } }
+  if (S.base && !S.busy) { try { const L = resultSegs(); await takeOver(L); await allOff(L); await lightPhys(physOf(i), 'FFFFFF', L); } catch (e) { } }
 }
 async function sweep() {
   if (!S.result || S.busy) return;
@@ -1052,12 +1101,12 @@ async function sweep() {
   const ax = num('axis'), L = S.result.leds, vals = L.map(o => o ? o.p[ax] : null).filter(v => v != null);
   const lo = Math.min(...vals), hi = Math.max(...vals), band = (hi - lo) / 7 || 1;
   try {
-    await takeOver();
+    const SG = resultSegs(), off = S.result.phys ? 0 : segStart();
+    await takeOver(SG);
     for (let s = 0; s <= 40 && !S.stop; s++) {
-      const pos = lo - band + (hi - lo + 2 * band) * s / 40;
-      const cols = L.map(o => { if (!o || Math.abs(o.p[ax] - pos) > band) return '000000'; const h = (s / 40 * 300) | 0; return hsl2hex(h); });
-      cols.length = Math.min(cols.length, N());
-      await api('/json/state', { tt: 0, seg: { id: segId(), i: cols } }); await sleep(40);
+      const pos = lo - band + (hi - lo + 2 * band) * s / 40, col = hsl2hex((s / 40 * 300) | 0);
+      const seg = SG.map(g => { const i = []; for (let k = 0; k < g.len; k++) { const o = L[g.start + k - off]; i.push(o && Math.abs(o.p[ax] - pos) <= band ? col : '000000'); } return { id: g.id, i }; });
+      await api('/json/state', { tt: 0, seg }); await sleep(40);
     }
   } catch (e) { $('info').textContent = 'Errore WLED: ' + e.message; }
   await restore(); busy(false);
@@ -1139,7 +1188,9 @@ function buildGrid() {
   }
   return { W, H, cells, moved, lost, maxD, n: pts.length };
 }
-const segStart = () => { const sg = (S.segs || []).find(s => s.id === segId()); return sg ? sg.start : 0; };
+// i risultati nuovi usano già gli indici fisici; quelli vecchi sono relativi al segmento scelto
+const segStart = () => { if (S.result && S.result.phys) return 0; const sg = (S.segs || []).find(s => s.id === segId()); return sg ? sg.start : 0; };
+const physOf = i => i + segStart();
 let G = null;
 function renderGrid() {
   const cg = $('cg'), g = cg.getContext('2d');
@@ -1218,16 +1269,17 @@ new ResizeObserver(() => renderGrid()).observe($('cg').parentElement);
 
 // ---------- avvio ----------
 $('bConn').onclick = connect;
-$('bAll').onclick = async () => { if (!S.base) setBase(); try { await takeOver(); await api('/json/state', { on: true, bri: num('bri'), tt: 0, seg: { id: segId(), i: [0, N() || 1, 'FFFFFF'] } }); } catch (e) { wst('Errore: ' + e.message, 'bad'); } };
+$('bAll').onclick = async () => { if (!S.base) setBase(); try { await takeOver(); await allOn(); } catch (e) { wst('Errore: ' + e.message, 'bad'); } };
 $('bRestore').onclick = restore;
 $('bTest').onclick = async () => {
   if (!S.base || !prior) { if (!(await connect())) return; }
   try {
-    await takeOver(); await allOff(); await lightOne(0);
-    const st = await api('/json/state'), sg = (st.seg || []).find(s => s.id === segId());
-    if (!sg) { wst(`WLED non ha un segmento ${segId()}: scegline un altro dall'elenco.`, 'bad'); return; }
-    if (!sg.frz || sg.fx !== 0) { wst(`WLED ha ignorato il comando sul segmento ${segId()} (effetto ${sg.fx}, congelato: ${sg.frz ? 'sì' : 'no'}). Segmenti presenti: ${(st.seg || []).map(s => s.id + ' (LED ' + s.start + '–' + (s.stop - 1) + ')').join(', ')}.`, 'bad'); return; }
-    wst('Dovrebbe essere acceso solo il primo LED, bianco. Se le luci restano come prima, qualcosa scrive sui LED al posto dell\'API (vedi istruzioni in fondo). Premi "Ripristina WLED" per tornare allo stato di prima.', 'ok');
+    const L0 = scanSegs(), first = L0[0];
+    await takeOver(); await allOff(); await lightPhys(first.start);
+    const st = await api('/json/state'), sg = (st.seg || []).find(s => s.id === first.id);
+    if (!sg) { wst(`WLED non ha un segmento ${first.id}: scegline un altro dall'elenco.`, 'bad'); return; }
+    if (!sg.frz || sg.fx !== 0) { wst(`WLED ha ignorato il comando sul segmento ${first.id} (effetto ${sg.fx}, congelato: ${sg.frz ? 'sì' : 'no'}). Segmenti presenti: ${(st.seg || []).map(s => s.id + ' (LED ' + s.start + '–' + (s.stop - 1) + ')').join(', ')}.`, 'bad'); return; }
+    wst('Dovrebbe essere acceso solo il primo LED del primo segmento, bianco. Se le luci restano come prima, qualcosa scrive sui LED al posto dell\'API (vedi istruzioni in fondo). Premi "Ripristina WLED" per tornare allo stato di prima.', 'ok');
   } catch (e) { wst('Errore: ' + e.message, 'bad'); }
 };
 $('bCam').onclick = startCam;
@@ -1242,7 +1294,7 @@ $('bStop').onclick = () => { S.stop = true; };
 $('bRec').onclick = reconstruct;
 $('bSweep').onclick = sweep;
 cfgIds.forEach(i => $(i).addEventListener('change', save));
-$('seg').addEventListener('change', () => { S.savedSeg = segId(); const sg = (S.segs || []).find(s => s.id === segId()); if (sg) $('leds').value = sg.len; save(); });
+$('seg').addEventListener('change', () => { S.savedSeg = segId() === ALL ? 'all' : segId(); syncLeds(); save(); });
 new ResizeObserver(drawV3).observe(c3);
 load(); $('briV').textContent = `(${$('bri').value})`;
 if (!isSecureContext) {

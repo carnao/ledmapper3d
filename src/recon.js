@@ -443,6 +443,7 @@ const RC = (() => {
       const r = pnp(X3, xy, st.f, thr * 1.5, rnd, seeds);
       tried.add(cand);
       if (!r || r.n < 8) { log(`Vista ${cand + 1}: posizione non stimabile (${r ? r.n : 0} LED coerenti)`); continue; }
+      if (r.n < cn * 0.4) { log(`Vista ${cand + 1} esclusa: solo ${r.n} LED su ${cn} sono coerenti con le altre viste. Probabilmente non inquadra gli stessi LED (un altro segmento?) o l'oggetto si è mosso.`); continue; }
       st.cams[cand] = r.cam; log(`Vista ${cand + 1} aggiunta (${r.n}/${cn} LED coerenti)`);
       bundle(st, { iters: 20 });
       triAll(1);
@@ -462,6 +463,8 @@ const RC = (() => {
       bundle(st, { iters: 50, refineF: opts.refineF !== false && nReg >= 3 });
       log(`Rifinitura ${pass + 1}: ${removed} osservazioni scartate, focale ${st.f.toFixed(0)} px`);
     }
+    const excl = st.cams.map((c, i) => c ? -1 : i).filter(i => i >= 0);
+    if (excl.length) log(`Viste non usate: ${excl.map(i => i + 1).join(', ')}.`);
     return finish(st, nLeds, opts);
   }
 
@@ -486,16 +489,16 @@ const RC = (() => {
       out.push({ p: scl(sub(P[j], c), 1 / s), n: scl(nv, 1 / nn), err: k ? err / k : 0, views: k, interp: false });
     }
     const cams = camC.map(p => p ? scl(sub(p, c), 1 / s) : null);
-    if (opts.interpolate !== false) interpolate(out);
+    if (opts.interpolate !== false) interpolate(out, opts.breaks || []);
     return { leds: out, cams, f: st.f, found: out.filter(o => o && !o.interp).length };
   }
 
-  function interpolate(out) {
+  function interpolate(out, breaks) { // breaks: primo LED di ogni segmento: non si interpola a cavallo
     const n = out.length; let i = 0;
     while (i < n) {
       if (out[i]) { i++; continue; }
       let a = i - 1, b = i; while (b < n && !out[b]) b++;
-      if (a >= 0 && b < n && b - a <= 8) {
+      if (a >= 0 && b < n && b - a <= 8 && !breaks.some(x => x > a && x <= b)) {
         for (let k = a + 1; k < b; k++) {
           const t = (k - a) / (b - a), A = out[a], B = out[b];
           const nn = add(scl(A.n, 1 - t), scl(B.n, t));
