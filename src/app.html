@@ -100,7 +100,19 @@ code{background:#0e1014;padding:1px 5px;border-radius:5px;font-size:13px;overflo
 </section>
 
 <section>
-<h2><b>5</b>Esporta per WLED</h2>
+<h2><b>5</b>Rami e collegamenti</h2>
+<div class="grid">
+<label>Collegamento se inclinato meno di <span id="angV"></span><input id="ang" type="range" min="10" max="60" value="30"></label>
+<label>Tratto minimo (LED)<input id="minRun" type="number" min="2" max="40" value="6"></label>
+</div>
+<div class="row"><button class="p" id="bParts">Riconosci rami</button><button id="bPartsShow">Mostra su WLED</button><label style="margin:0;display:flex;gap:6px;align-items:center"><input id="colParts" type="checkbox" checked style="width:auto;margin:0">Colori per ramo in 3D</label></div>
+<div class="row"><input id="partIdx" placeholder="LED, es. 200-215" style="flex:1 1 160px;width:auto;margin:0" autocomplete="off"><button id="bMarkC">È collegamento</button><button id="bMarkB">È ramo</button><button id="bMarkA">Automatico</button></div>
+<div class="st" id="pst">I tratti quasi orizzontali della striscia diventano collegamenti (spenti negli effetti 3D), quelli tra un collegamento e l'altro diventano rami. Correggi a mano scrivendo i LED o toccandoli nella vista 3D, poi verifica con "Mostra su WLED".</div>
+<pre id="plist" hidden></pre>
+</section>
+
+<section>
+<h2><b>6</b>Esporta per WLED</h2>
 <div class="grid">
 <label>Proiezione<select id="proj"><option value="cyl">Cilindrica (attorno all'asse verticale)</option><option value="front">Frontale</option><option value="side">Laterale</option><option value="top">Dall'alto</option></select></label>
 <label>Rotazione <span id="rotV"></span><input id="rot" type="range" min="0" max="359" value="0"></label>
@@ -110,6 +122,7 @@ code{background:#0e1014;padding:1px 5px;border-radius:5px;font-size:13px;overflo
 <div class="row"><button id="bAuto">Dimensione automatica</button></div>
 <div class="g2"><canvas id="cg"></canvas></div>
 <div class="st" id="gst">Fai prima la ricostruzione 3D.</div>
+<label style="display:flex;gap:6px;align-items:center;margin-top:10px"><input id="exclC" type="checkbox" checked style="width:auto;margin:0">Escludi i collegamenti dalla ledmap (restano spenti anche negli effetti 2D)</label>
 <div class="row"><button class="p" id="bUp">Carica su WLED e riavvia</button><button id="bLm">Scarica ledmap.json</button><button id="bBin">Scarica map3d.bin</button><button id="bRm">Rimuovi ledmap da WLED</button></div>
 <div class="st" id="ust"></div>
 <details><summary>Come funziona</summary><ul>
@@ -149,7 +162,7 @@ const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const S = { base: '', views: [], result: null, stream: null, track: null, busy: false, stop: false, cross: false, mask: null, maskEdit: false, zoom: 1, pw: 0, ph: 0 };
 const LS = 'ledmapper3d.v1';
-const cfgIds = ['ip', 'seg', 'leds', 'bri', 'delay', 'thr', 'fov', 'proj', 'rot', 'gw', 'gh'];
+const cfgIds = ['ip', 'seg', 'leds', 'bri', 'delay', 'thr', 'fov', 'proj', 'rot', 'gw', 'gh', 'ang', 'minRun'];
 const num = id => +$(id).value;
 
 // ---------- stato salvato ----------
@@ -235,7 +248,7 @@ async function connect() {
     if (st.pl >= 0) warn.push('ha una playlist attiva');
     if (st.udpn && st.udpn.recv) warn.push('riceve la sincronizzazione da altri WLED');
     S.matrix = !!(info.leds && info.leds.matrix);
-    S.warn = (warn.length ? ' Nota: WLED ' + warn.join(', ') + '; durante la scansione verrà ignorato e poi ripristinato.' : '') + (S.matrix ? ' WLED è in modalità 2D (matrice/ledmap): per una nuova scansione rimuovi prima la ledmap (sezione 5).' : '');
+    S.warn = (warn.length ? ' Nota: WLED ' + warn.join(', ') + '; durante la scansione verrà ignorato e poi ripristinato.' : '') + (S.matrix ? ' WLED è in modalità 2D (matrice/ledmap): per una nuova scansione rimuovi prima la ledmap (sezione 6).' : '');
     wst(`Connesso a ${info.name} (WLED ${info.ver}) · ` + (segId() === ALL ? `tutti i ${segs.length} segmenti: ${len} LED` : `segmento ${segId()}: ${len} LED`) + '.' + S.warn, 'ok'); save(); return true;
   } catch (e) {
     let msg = 'Connessione non riuscita (' + (e.name === 'AbortError' ? 'timeout' : e.message) + ').';
@@ -515,7 +528,7 @@ function reconstruct() {
   const done = (res, err) => {
     busy(false);
     if (err) { log.textContent += '\nErrore: ' + err; return; }
-    res.phys = !legacy; res.breaks = breaks;
+    res.phys = !legacy; res.breaks = breaks; // rami da ricalcolare: part non c'è
     S.result = res; autoSize(); save(); V3.sel = -1; drawV3(); renderGrid();
     const ni = res.leds.filter(o => o && o.interp).length, errs = res.leds.filter(o => o && !o.interp).map(o => o.err).sort((a, b) => a - b);
     log.textContent += `\nFatto: ${res.found}/${n} LED posizionati` + (ni ? `, ${ni} interpolati` : '') + `. Errore mediano ${(errs[errs.length >> 1] || 0).toFixed(2)} px.`;
@@ -553,7 +566,8 @@ function drawV3() {
   (S.result.cams || []).forEach((c, i) => { if (!c) return; const q = P(c); g3.strokeStyle = '#9aa3b2'; g3.strokeRect(q[0] - 5, q[1] - 5, 10, 10); g3.fillStyle = '#9aa3b2'; g3.font = '11px system-ui'; g3.textAlign = 'left'; g3.fillText(String(i + 1), q[0] + 7, q[1] + 4); });
   const order = V3.proj.map((q, i) => i).filter(i => V3.proj[i]).sort((a, b) => V3.proj[a][2] - V3.proj[b][2]);
   for (const i of order) {
-    const q = V3.proj[i], col = `hsl(${i / n * 300},90%,62%)`;
+    const q = V3.proj[i], pt = $('colParts').checked && S.result.part ? S.result.part[i] : null;
+    const col = pt == null ? `hsl(${i / n * 300},90%,62%)` : pt < 0 ? '#3a3f49' : pt === 0 ? '#9aa3b2' : `hsl(${(pt * 137.5) % 360},85%,60%)`;
     g3.beginPath(); g3.arc(q[0], q[1], 3.2, 0, 7);
     if (L[i].interp) { g3.strokeStyle = col; g3.stroke(); } else { g3.fillStyle = col; g3.fill(); }
     if (L[i].fix) { g3.strokeStyle = '#fff'; g3.lineWidth = 1; g3.beginPath(); g3.arc(q[0], q[1], 5.5, 0, 7); g3.stroke(); }
@@ -585,9 +599,99 @@ async function select(i) {
   if (i < 0) { $('info').textContent = 'Nessun LED selezionato.'; return; }
   const o = S.result.leds[i], f = v => v.toFixed(2);
   $('info').textContent = `LED ${i} · x ${f(o.p[0])} y ${f(o.p[1])} z ${f(o.p[2])}` + (o.fix ? ' · corretto a mano' : o.interp ? ' · interpolato' : ` · errore ${o.err.toFixed(1)} px · ${o.views} viste`);
-  $('fixIdx').value = String(i);
+  $('fixIdx').value = String(i); $('partIdx').value = String(i);
+  if (S.result.part) { const pt = S.result.part[i]; $('info').textContent += pt < 0 ? ' · collegamento' : pt > 0 ? ` · ramo ${pt}` : ''; }
   if (S.base && !S.busy) { try { const L = resultSegs(); await takeOver(L); await allOff(L); await lightPhys(physOf(i), 'FFFFFF', L); } catch (e) { } }
 }
+// ---------- rami e collegamenti ----------
+// part[i]: -1 collegamento, 0 nessuno (LED mancante), k > 0 numero del ramo; tpos[i]: 0 = base del ramo, 255 = punta
+function classifyParts() {
+  const R = S.result, L = R.leds, n = L.length, brk = R.breaks || [], ov = R.partOv || (R.partOv = {});
+  const same = (a, b) => !brk.some(x => x > Math.min(a, b) && x <= Math.max(a, b));
+  const maxS = Math.sin(num('ang') * Math.PI / 180), W = 5, minRun = Math.max(2, num('minRun') | 0);
+  const kind = new Int8Array(n);   // 0 mancante, 1 ramo, 2 collegamento
+  for (let i = 0; i < n; i++) {
+    if (!L[i]) continue;
+    let lo = i, hi = i;
+    for (let k = 1; k <= W; k++) { if (i - k >= 0 && L[i - k] && same(i - k, i)) lo = i - k; if (i + k < n && L[i + k] && same(i, i + k)) hi = i + k; }
+    const d = L[hi].p.map((v, a) => v - L[lo].p[a]), len = Math.hypot(...d);
+    kind[i] = len < 0.5 ? 1 : (Math.abs(d[1]) / len < maxS ? 2 : 1);
+  }
+  // tratti troppo corti assorbiti dai vicini (due passate)
+  for (let pass = 0; pass < 2; pass++) {
+    let i = 0;
+    while (i < n) {
+      if (!kind[i]) { i++; continue; }
+      let j = i; while (j + 1 < n && kind[j + 1] === kind[i] && same(j, j + 1)) j++;
+      if (j - i + 1 < minRun) {
+        const a = i > 0 && same(i - 1, i) ? kind[i - 1] : 0, b = j + 1 < n && same(j, j + 1) ? kind[j + 1] : 0;
+        const k = a && b ? (a === b ? a : 0) : (a || b);
+        if (k && k !== kind[i]) for (let x = i; x <= j; x++) kind[x] = k;
+      }
+      i = j + 1;
+    }
+  }
+  // un tratto "ramo" che nel complesso sale poco rispetto alla sua lunghezza è un collegamento
+  { let i = 0;
+    while (i < n) {
+      if (kind[i] !== 1) { i++; continue; }
+      let j = i; while (j + 1 < n && kind[j + 1] !== 2 && same(j, j + 1)) j++;
+      const ys = []; let path = 0, prev = -1;
+      for (let x = i; x <= j; x++) if (L[x]) { ys.push(L[x].p[1]); if (prev >= 0) path += Math.hypot(...L[x].p.map((v, a) => v - L[prev].p[a])); prev = x; }
+      if (ys.length > 1 && Math.max(...ys) - Math.min(...ys) < path * maxS * 0.5) for (let x = i; x <= j; x++) if (kind[x]) kind[x] = 2;
+      i = j + 1;
+    } }
+  for (const k in ov) if (L[k]) kind[k] = ov[k] === 'c' ? 2 : 1;   // correzioni manuali
+  // numerazione dei rami e posizione lungo il ramo
+  const part = new Array(n).fill(0), tpos = new Array(n).fill(0), info = [];
+  let id = 0, i = 0;
+  while (i < n) {
+    if (kind[i] !== 1) { if (kind[i] === 2) part[i] = -1; i++; continue; }
+    let j = i; while (j + 1 < n && kind[j + 1] !== 2 && same(j, j + 1)) j++;   // i LED mancanti non spezzano il ramo
+    const idx = []; for (let x = i; x <= j; x++) if (L[x]) idx.push(x);
+    if (idx.length) {
+      id++;
+      // posizione lungo il ramo in base all'altezza: 0 = punto più basso, 255 = più alto (vale anche per un ramo percorso su e giù)
+      const ys = idx.map(x => L[x].p[1]), lo = Math.min(...ys), hi = Math.max(...ys), sp = hi - lo || 1;
+      idx.forEach(x => { part[x] = id; tpos[x] = Math.round(255 * (L[x].p[1] - lo) / sp); });
+      const y0 = ys[0], y1 = ys[ys.length - 1], top = ys.indexOf(hi);
+      const shape = top > 0 && top < ys.length - 1 && hi - Math.max(y0, y1) > sp * 0.3 ? 'sale e riscende' : y1 >= y0 ? 'sale' : 'scende';
+      info.push(`Ramo ${id}: LED ${i}–${j} (${idx.length}), ${shape}, alto ${sp.toFixed(1)}`);
+    }
+    i = j + 1;
+  }
+  R.part = part; R.tpos = tpos;
+  const nc = part.filter(p => p < 0).length;
+  $('pst').textContent = `${id} rami e ${nc} LED di collegamento.` + (Object.keys(ov).length ? ` ${Object.keys(ov).length} LED corretti a mano.` : '');
+  $('plist').hidden = false; $('plist').textContent = info.join('\n');
+  save(); drawV3(); renderGrid();
+}
+function markParts(v) {
+  if (!S.result) return; const R = S.result, list = parseIdx($('partIdx').value, R.leds.length);
+  if (!list.length) { $('pst').textContent = 'Scrivi i LED (es. 200-215) o toccali nella vista 3D.'; return; }
+  R.partOv = R.partOv || {}; for (const i of list) { if (v) R.partOv[i] = v; else delete R.partOv[i]; }
+  classifyParts();
+}
+async function showParts() {
+  if (!S.result || !S.result.part || S.busy) { $('pst').textContent = 'Premi prima "Riconosci rami".'; return; }
+  if (!S.base || !prior) { if (!(await connect())) return; }
+  const SG = resultSegs(), off = S.result.phys ? 0 : segStart(), P = S.result.part;
+  try {
+    await takeOver(SG);
+    const seg = SG.map(g => { const i = []; for (let k = 0; k < g.len; k++) { const p = P[g.start + k - off]; i.push(p > 0 ? hsl2hex((p * 137.5) % 360) : '000000'); } return { id: g.id, i }; });
+    await api('/json/state', { tt: 0, seg });
+    $('pst').textContent = 'Su WLED ogni ramo ha un colore e i collegamenti sono spenti. "Ripristina WLED" (sezione 1) torna allo stato di prima.';
+  } catch (e) { $('pst').textContent = 'Errore WLED: ' + e.message; }
+}
+$('bParts').onclick = () => { if (S.result) classifyParts(); else $('pst').textContent = 'Fai prima la ricostruzione 3D.'; };
+$('bMarkC').onclick = () => markParts('c');
+$('bMarkB').onclick = () => markParts('b');
+$('bMarkA').onclick = () => markParts(null);
+$('bPartsShow').onclick = showParts;
+$('colParts').onchange = drawV3;
+$('exclC').onchange = renderGrid;
+$('ang').oninput = () => { $('angV').textContent = `(${$('ang').value}°)`; };
+
 // ---------- correzione LED fuori posto ----------
 function parseIdx(t, n) {
   const out = new Set();
@@ -649,7 +753,7 @@ function findOutliers() {
   }
   return out;
 }
-function afterFix(msg) { save(); drawV3(); renderGrid(); $('fst').textContent = msg; }
+function afterFix(msg) { if (S.result.part) classifyParts(); save(); drawV3(); renderGrid(); $('fst').textContent = msg; }
 $('bFix').onclick = () => {
   if (!S.result) return; const list = parseIdx($('fixIdx').value, S.result.leds.length);
   if (!list.length) { $('fst').textContent = 'Scrivi i numeri dei LED (es. 120, 300-310) o tocca un LED nella vista 3D.'; return; }
@@ -741,7 +845,8 @@ function autoSize() {
 }
 function buildGrid() {
   const W = Math.min(255, Math.max(2, num('gw') | 0)), H = Math.min(255, Math.max(2, num('gh') | 0)), cyl = $('proj').value === 'cyl';
-  const P = proj2D(), pts = P.map((p, i) => p ? { i, u: p[0], v: p[1] } : null).filter(Boolean);
+  const ex = $('exclC').checked && S.result.part;
+  const P = proj2D(), pts = P.map((p, i) => p && !(ex && S.result.part[i] < 0) ? { i, u: p[0], v: p[1] } : null).filter(Boolean);
   const us = pts.map(p => p.u), vs = pts.map(p => p.v);
   const umin = cyl ? 0 : Math.min(...us), umax = cyl ? TAU : Math.max(...us), vmin = Math.min(...vs), vmax = Math.max(...vs);
   const cells = new Int32Array(W * H).fill(-1); let moved = 0, lost = 0, maxD = 0;
@@ -794,10 +899,15 @@ function map3dBin() { // 'M3D1', u16 nPhys, u16 W, u16 H, nPhys×(x,y,z,flag), W
   const L = S.result.leds, st = segStart(), nPhys = st + L.length;
   const V = L.filter(Boolean).map(o => o.p), lo = [0, 1, 2].map(a => Math.min(...V.map(p => p[a]))), hi = [0, 1, 2].map(a => Math.max(...V.map(p => p[a])));
   const ext = Math.max(...[0, 1, 2].map(a => hi[a] - lo[a])) || 1, sc = 254 / ext, mid = [0, 1, 2].map(a => (lo[a] + hi[a]) / 2);
-  const buf = new ArrayBuffer(10 + nPhys * 4 + G.W * G.H * 2), dv = new DataView(buf), u8 = new Uint8Array(buf);
+  const PT = S.result.part, TP = S.result.tpos, extra = PT ? 4 + nPhys * 2 : 0;
+  const buf = new ArrayBuffer(10 + nPhys * 4 + G.W * G.H * 2 + extra), dv = new DataView(buf), u8 = new Uint8Array(buf);
   u8.set([77, 51, 68, 49]); dv.setUint16(4, nPhys, true); dv.setUint16(6, G.W, true); dv.setUint16(8, G.H, true);
-  L.forEach((o, i) => { if (!o) return; const b = 10 + (st + i) * 4; for (let a = 0; a < 3; a++) u8[b + a] = Math.max(0, Math.min(255, Math.round((o.p[a] - mid[a]) * sc + 127))); u8[b + 3] = o.interp ? 3 : 1; });
+  L.forEach((o, i) => { if (!o) return; const b = 10 + (st + i) * 4; for (let a = 0; a < 3; a++) u8[b + a] = Math.max(0, Math.min(255, Math.round((o.p[a] - mid[a]) * sc + 127))); u8[b + 3] = (o.interp ? 3 : 1) | (PT && PT[i] < 0 ? 4 : 0); });
   const cb = 10 + nPhys * 4; for (let k = 0; k < G.W * G.H; k++) dv.setUint16(cb + k * 2, G.cells[k] < 0 ? 0xFFFF : st + G.cells[k], true);
+  if (PT) { // 'BRN1', poi per ogni LED fisico: ramo (0 = nessuno, 255 = collegamento) e posizione lungo il ramo (0 = base, 255 = punta)
+    const rb = cb + G.W * G.H * 2; u8.set([66, 82, 78, 49], rb);
+    L.forEach((o, i) => { const p = PT[i]; u8[rb + 4 + st + i] = p < 0 ? 255 : Math.min(254, p); u8[rb + 4 + nPhys + st + i] = TP ? TP[i] : 0; });
+  }
   return buf;
 }
 async function upload(name, blob) {
@@ -873,7 +983,7 @@ $('bSweep').onclick = sweep;
 cfgIds.forEach(i => $(i).addEventListener('change', save));
 $('seg').addEventListener('change', () => { S.savedSeg = segId() === ALL ? 'all' : segId(); syncLeds(); save(); });
 new ResizeObserver(drawV3).observe(c3);
-load(); $('briV').textContent = `(${$('bri').value})`;
+load(); $('briV').textContent = `(${$('bri').value})`; $('angV').textContent = `(${$('ang').value}°)`;
 if (!isSecureContext) {
   $('secwarn').hidden = false;
   $('secwarn').innerHTML = 'Questa pagina non è "sicura", quindi il browser blocca la fotocamera. In Chrome apri <code>chrome://flags/#unsafely-treat-insecure-origin-as-secure</code>, aggiungi <code></code>, attiva e riavvia Chrome.';
