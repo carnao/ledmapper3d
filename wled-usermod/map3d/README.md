@@ -14,6 +14,10 @@ L'usermod legge il file all'avvio; in **Info** compare "Mappa 3D: N LED".
 | 3D Rumore | rumore di Perlin 3D (nuvole di colore) | velocità, zoom, contrasto |
 | 3D Rotazione | bracci a spirale attorno all'asse verticale | velocità, n. bracci, torsione, solo bracci |
 | 3D Livello audio | il volume riempie dal basso o dal centro; opzione spettro attorno all'asse | caduta picco, guadagno, dal centro, spettro (colore 2 = picco) |
+| 3D Rami | la linfa sale lungo ogni ramo dalla base alla punta, un colore per ramo | velocità, n. onde, sfasamento tra i rami, crescita (si riempie e si spegne), colore unico |
+
+I LED segnati nell'app come **collegamenti** tra i rami restano sempre spenti negli effetti 3D.
+"3D Rami" usa i rami riconosciuti nell'app (sezione "Rami e collegamenti"); senza rami usa l'altezza.
 
 I colori vengono dalla palette del segmento. Funzionano su segmenti 1D (indice LED = inizio segmento + posizione)
 e 2D (caselle della `ledmap.json`). "3D Livello audio" usa l'usermod AudioReactive se presente, altrimenti la simulazione di WLED.
@@ -43,4 +47,5 @@ L'usermod sceglie da solo la firma giusta degli effetti (`void` nel ramo main, `
 - Per ricaricare la mappa senza riavviare: `POST /json/state` con `{"map3d":{"reload":true}}`.
 - Formato di `/map3d.bin` (little-endian): `M3D1`, u16 numero LED fisici, u16 larghezza, u16 altezza,
   per ogni LED 4 byte (x, y, z, flag: bit0 valido, bit1 interpolato), poi larghezza×altezza u16 con l'indice fisico di ogni casella (0xFFFF = vuota).
-  Coordinate 0–255 in un cubo che mantiene le proporzioni, y verso l'alto.
+  Coordinate 0–255 in un cubo che mantiene le proporzioni, y verso l'alto. Flag bit2 = collegamento.
+  Sezione opzionale finale: `BRN1`, poi per ogni LED il ramo (0 nessuno, 255 collegamento) e poi la posizione nel ramo (0 base – 255 punta).

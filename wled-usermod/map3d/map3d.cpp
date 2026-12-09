@@ -2,7 +2,9 @@
 //
 // Legge /map3d.bin, creato e caricato dall'app LED Mapper 3D (sezione "Esporta per WLED"):
 //   'M3D1' | u16 nPhys | u16 W | u16 H | nPhys × (x, y, z, flag) | W×H × u16 (indice fisico, 0xFFFF = vuota)
-// Coordinate 0..255 in un cubo che conserva le proporzioni; y = verso l'alto. flag bit0 = LED valido.
+//   opzionale: 'BRN1' | nPhys × ramo (0 = nessuno, 255 = collegamento) | nPhys × posizione nel ramo (0 = base, 255 = punta)
+// Coordinate 0..255 in un cubo che conserva le proporzioni; y = verso l'alto.
+// flag: bit0 = LED valido, bit1 = interpolato, bit2 = collegamento tra rami (sempre spento negli effetti 3D).
 //
 // Funziona su segmenti 1D (indice fisico = inizio segmento + i) e 2D (casella della ledmap.json).
 // Compatibile con WLED 0.15 (effetti uint16_t) e con il ramo main (effetti void, REGISTER_USERMOD).
@@ -16,10 +18,13 @@ struct Map3D {
   uint16_t n = 0, w = 0, h = 0;
   uint8_t *xyz = nullptr;     // n × 4
   uint16_t *cells = nullptr;  // w × h
+  uint8_t *branch = nullptr;  // n: 0 nessuno, 1..254 ramo, 255 collegamento
+  uint8_t *tpos = nullptr;    // n: 0 base del ramo .. 255 punta
+  uint8_t nBranches = 0;
   bool loaded = false;
 
   void clear() {
-    free(xyz); free(cells); xyz = nullptr; cells = nullptr;
+    free(xyz); free(cells); free(branch); free(tpos); xyz = nullptr; cells = nullptr; branch = nullptr; tpos = nullptr; nBranches = 0;
     n = w = h = 0; loaded = false;
   }
 
@@ -38,6 +43,12 @@ struct Map3D {
       if (!cells || f.read((uint8_t *)cells, (size_t)w * h * 2) != (size_t)w * h * 2) { free(cells); cells = nullptr; w = h = 0; }
       // il file è little-endian come l'ESP32: nessuna conversione necessaria
     }
+    uint8_t tag[4];
+    if (f.read(tag, 4) == 4 && tag[0] == 'B' && tag[1] == 'R' && tag[2] == 'N' && tag[3] == '1') {
+      branch = (uint8_t *)malloc(n); tpos = (uint8_t *)malloc(n);
+      if (!branch || !tpos || f.read(branch, n) != n || f.read(tpos, n) != n) { free(branch); free(tpos); branch = tpos = nullptr; }
+      else for (unsigned i = 0; i < n; i++) if (branch[i] != 255 && branch[i] > nBranches) nBranches = branch[i];
+    }
     f.close();
     loaded = true;
     return true;
@@ -48,6 +59,7 @@ struct Map3D {
     const uint8_t *p = xyz + (size_t)phys * 4;
     return (p[3] & 1) ? p : nullptr;
   }
+  inline bool connector(uint16_t phys) const { return loaded && phys < n && (xyz[(size_t)phys * 4 + 3] & 4); }
 };
 
 Map3D m3d;
@@ -64,9 +76,10 @@ inline uint32_t pal(uint8_t i, uint8_t b = 255) {
   return dim(SEGMENT.color_from_palette(i, false, true, 0), b);
 }
 
-// Chiama fn(x, y, z) per ogni LED mappato del segmento e scrive il colore restituito.
+// Chiama fn(fisico, p) per ogni LED mappato del segmento (p = x, y, z, flag) e scrive il colore restituito.
+// I LED segnati come collegamento restano spenti.
 template <typename F>
-void render3D(F &&fn) {
+void renderPhys(F &&fn) {
   if (!m3d.loaded) { SEGMENT.fill(SEGCOLOR(0)); return; }
   if (SEGMENT.is2D() && m3d.cells) {
     const int Wd = SEGMENT.virtualWidth(), Hd = SEGMENT.virtualHeight();
@@ -75,19 +88,25 @@ void render3D(F &&fn) {
       uint32_t c = BLACK;
       const int cx = sx + x, cy = sy + y;
       if (cx < m3d.w && cy < m3d.h) {
-        const uint8_t *p = m3d.at(m3d.cells[cy * m3d.w + cx]);
-        if (p) c = fn(p[0], p[1], p[2]);
+        const uint16_t ph = m3d.cells[cy * m3d.w + cx];
+        const uint8_t *p = m3d.at(ph);
+        if (p && !(p[3] & 4)) c = fn(ph, p);
       }
       SEGMENT.setPixelColorXY(x, y, c);
     }
   } else {
     const int L = SEGMENT.virtualLength();
     for (int i = 0; i < L; i++) {
-      const uint8_t *p = m3d.at(SEGMENT.start + i);
-      SEGMENT.setPixelColor(i, p ? fn(p[0], p[1], p[2]) : BLACK);
+      const uint16_t ph = SEGMENT.start + i;
+      const uint8_t *p = m3d.at(ph);
+      SEGMENT.setPixelColor(i, p && !(p[3] & 4) ? fn(ph, p) : BLACK);
     }
   }
 }
+
+// versione per gli effetti che usano solo le coordinate
+template <typename F>
+void render3D(F &&fn) { renderPhys([&](uint16_t, const uint8_t *p) { return fn(p[0], p[1], p[2]); }); }
 
 um_data_t *audioData() {
   um_data_t *um = nullptr;
@@ -192,6 +211,31 @@ uint16_t fx_audio() {
 }
 const char _data_FX_3D_AUDIO[] PROGMEM = "3D Livello audio@Caduta picco,Guadagno,,,,Dal centro,Spettro attorno;,Picco;!;12v;sx=64,ix=128,pal=11";
 
+// Rami: la "linfa" sale lungo ogni ramo, dalla base alla punta. Ogni ramo ha il suo colore e una partenza sfasata.
+// sx = velocità, ix = lunghezza dell'onda, c1 = sfasamento tra i rami, o1 = crescita (riempie e poi si spegne), o2 = stesso colore per tutti.
+uint16_t fx_branches() {
+  if (!m3d.branch) {  // mappa senza rami: altezza al posto della posizione nel ramo
+    const uint8_t ph = (strip.now * (SEGMENT.speed + 4) / 256) & 0xFF;
+    render3D([&](uint8_t, uint8_t y, uint8_t) -> uint32_t { return pal(y, s8((uint8_t)(y - ph))); });
+    return FRAMETIME;
+  }
+  const uint32_t ph = strip.now * (SEGMENT.speed + 4) / 64;  // fase in 1/256 di ciclo
+  const uint8_t waves = 1 + SEGMENT.intensity / 64;           // onde contemporanee su un ramo (1..4)
+  renderPhys([&](uint16_t i, const uint8_t *) -> uint32_t {
+    const uint8_t br = m3d.branch[i], t = m3d.tpos[i];
+    if (br == 0) return BLACK;
+    const uint8_t off = (uint8_t)(br * SEGMENT.custom1 / 4), col = SEGMENT.check2 ? t / 2 : (uint8_t)(br * 47 + t / 4);
+    const uint8_t phase = (uint8_t)((ph >> 2) + off);
+    if (SEGMENT.check1) {  // crescita: il ramo si accende dalla base fino alla punta, poi si spegne
+      const uint8_t lvl = phase < 160 ? (phase * 255) / 160 : 255, fade = phase < 200 ? 255 : (uint8_t)(255 - (phase - 200) * 255 / 55);
+      return t <= lvl ? pal(col, fade) : BLACK;
+    }
+    return pal(col, s8((uint8_t)(t * waves - phase)));
+  });
+  return FRAMETIME;
+}
+const char _data_FX_3D_BRANCHES[] PROGMEM = "3D Rami@!,Onde,Sfasamento rami,,,Crescita,Colore unico;;!;12;sx=96,ix=0,c1=96,pal=11";
+
 // ---------------------------------------------------------------- compatibilità 0.15 / main
 // Nel ramo main gli effetti sono void(), in 0.15 uint16_t(): la conversione sceglie quella giusta.
 typedef void (*fx_void_t)();
@@ -219,6 +263,7 @@ class Map3DUsermod : public Usermod {
     strip.addEffect(255, fx<fx_noise>(), _data_FX_3D_NOISE);
     strip.addEffect(255, fx<fx_spin>(), _data_FX_3D_SPIN);
     strip.addEffect(255, fx<fx_audio>(), _data_FX_3D_AUDIO);
+    strip.addEffect(255, fx<fx_branches>(), _data_FX_3D_BRANCHES);
   }
 
   void loop() override {
@@ -230,7 +275,7 @@ class Map3DUsermod : public Usermod {
     JsonObject user = root["u"];
     if (user.isNull()) user = root.createNestedObject("u");
     JsonArray a = user.createNestedArray(F("Mappa 3D"));
-    if (m3d.loaded) { a.add(m3d.n); a.add(F(" LED")); }
+    if (m3d.loaded) { a.add(m3d.n); a.add(m3d.branch ? F(" LED, rami") : F(" LED")); }
     else a.add(F("map3d.bin non trovato"));
   }
 
