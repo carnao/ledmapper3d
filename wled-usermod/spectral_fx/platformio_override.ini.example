@@ -1,0 +1,8 @@
+; Copia questo file nella cartella principale di WLED come "platformio_override.ini".
+; Sostituisci "esp32dev" con l'ambiente della tua scheda se diverso.
+[platformio]
+default_envs = esp32dev_sfx
+
+[env:esp32dev_sfx]
+extends = env:esp32dev
+custom_usermods = audioreactive_v1 spectral_fx
