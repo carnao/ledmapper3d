@@ -51,7 +51,7 @@ code{background:#0e1014;padding:1px 5px;border-radius:5px;font-size:13px;overflo
 <label>Segmento<select id="seg"><option value="0">0</option></select></label>
 <label>Numero LED<input id="leds" type="number" min="1" value="0"></label>
 </div>
-<div class="row"><button class="p" id="bConn">Connetti</button><button id="bAll">Accendi tutti</button><button id="bTest">Prova un LED</button><button id="bRestore">Ripristina WLED</button></div>
+<div class="row"><button class="p" id="bConn">Connetti</button><button id="bAll">Accendi tutti</button><button id="bTest">Prova un LED</button><button id="bRestore">Ripristina WLED</button><button id="bSeg2D" hidden>Imposta segmento 2D</button></div>
 <div class="st" id="wst">Non connesso.</div>
 <details><summary>Impostazioni di scansione</summary>
 <div class="grid" style="margin-top:8px">
@@ -122,11 +122,12 @@ code{background:#0e1014;padding:1px 5px;border-radius:5px;font-size:13px;overflo
 <div class="row"><button id="bAuto">Dimensione automatica</button></div>
 <div class="g2"><canvas id="cg"></canvas></div>
 <div class="st" id="gst">Fai prima la ricostruzione 3D.</div>
-<label style="display:flex;gap:6px;align-items:center;margin-top:10px"><input id="exclC" type="checkbox" checked style="width:auto;margin:0">Escludi i collegamenti dalla ledmap (restano spenti anche negli effetti 2D)</label>
+<label style="display:flex;gap:6px;align-items:center;margin-top:10px"><input id="withLm" type="checkbox" style="width:auto;margin:0">Installa anche ledmap.json: WLED diventa una matrice 2D, per usare gli effetti 2D standard. Gli effetti 3D funzionano anche senza.</label>
+<label style="display:flex;gap:6px;align-items:center;margin-top:6px"><input id="exclC" type="checkbox" checked style="width:auto;margin:0">Escludi i collegamenti dalla ledmap (restano spenti anche negli effetti 2D)</label>
 <div class="row"><button class="p" id="bUp">Carica su WLED e riavvia</button><button id="bLm">Scarica ledmap.json</button><button id="bBin">Scarica map3d.bin</button><button id="bRm">Rimuovi ledmap da WLED</button></div>
 <div class="st" id="ust"></div>
 <details><summary>Come funziona</summary><ul>
-<li><code>ledmap.json</code> trasforma i LED in una matrice 2D: gli effetti 2D di WLED seguono la forma reale. La cilindrica "srotola" un albero o una spirale, la frontale va bene per forme piatte.</li>
+<li>Di base viene caricato solo <code>map3d.bin</code>: gli effetti 3D funzionano sui segmenti normali e i collegamenti restano spenti. <code>ledmap.json</code> (facoltativa) trasforma i LED in una matrice 2D: gli effetti 2D di WLED seguono la forma reale, e l'app imposta un segmento 2D che copre tutta la matrice. La cilindrica "srotola" un albero o una spirale, la frontale va bene per forme piatte.</li>
 <li>Ogni LED ha la sua casella: se due cadono nella stessa, uno viene spostato nella più vicina libera. Più la griglia è fitta, meno spostamenti ma più caselle vuote.</li>
 <li><code>map3d.bin</code> contiene le coordinate 3D per l'usermod con gli effetti 3D; senza usermod viene ignorato.</li>
 <li>Con la ledmap attiva gli indici dei LED cambiano: per rifare una scansione premi prima "Rimuovi ledmap da WLED".</li>
@@ -202,7 +203,10 @@ const N = () => Math.max(0, num('leds') | 0);
 // prende il controllo: ferma playlist ed effetto, ignora dati live e sincronizzazione UDP
 // gli altri segmenti vengono spenti (on:false) e riaccesi da restore()
 // segmenti su cui lavorare: [{id, start, len}] (start = primo LED fisico)
+// con la ledmap 2D attiva WLED è una matrice: si lavora sul segmento 2D che la copre, indirizzando le caselle
+const mxSegs = () => [{ id: S.mx.seg, start: 0, len: S.mx.w * S.mx.h }];
 function scanSegs() {
+  if (S.mx) return mxSegs();
   const segs = S.segs || [];
   if (segId() === ALL) return segs.map(s => ({ id: s.id, start: s.start, len: s.len }));
   const sg = segs.find(s => s.id === segId());
@@ -210,6 +214,7 @@ function scanSegs() {
 }
 // segmenti che contengono i LED del risultato
 function resultSegs() {
+  if (S.mx) return mxSegs();
   if (!S.result || !S.result.phys) return scanSegs();
   const n = S.result.leds.length, L = (S.segs || []).filter(s => s.start < n).map(s => ({ id: s.id, start: s.start, len: s.len }));
   return L.length ? L : scanSegs();
@@ -222,8 +227,18 @@ const allOff = (L = scanSegs()) => api('/json/state', { on: true, bri: num('bri'
 const allOn = (L = scanSegs()) => api('/json/state', { tt: 0, seg: L.map(s => ({ id: s.id, i: [0, s.len, 'FFFFFF'] })) });
 // accende solo il LED fisico p
 function lightPhys(p, col = 'FFFFFF', L = scanSegs()) {
+  if (S.mx) { const i = [0, S.mx.w * S.mx.h, '000000'], c = S.mx.cell && S.mx.cell.get(p); if (c != null) i.push(c, col); return api('/json/state', { tt: 0, seg: [{ id: S.mx.seg, i }] }); }
   let done = false;
   return api('/json/state', { tt: 0, seg: L.map(s => { const i = [0, s.len, '000000']; if (!done && p >= s.start && p < s.start + s.len) { i.push(p - s.start, col); done = true; } return { id: s.id, i }; }) });
+}
+// colori per LED fisico -> segmenti WLED. colorOf(p) restituisce 'RRGGBB' oppure null (spento)
+function colorsCmd(L, colorOf) {
+  if (S.mx) {
+    const i = [0, S.mx.w * S.mx.h, '000000'];
+    if (S.mx.cell) for (const [p, c] of S.mx.cell) { const col = colorOf(p); if (col && col !== '000000') i.push(c, col); }
+    return [{ id: S.mx.seg, i }];
+  }
+  return L.map(g => { const i = []; for (let k = 0; k < g.len; k++) i.push(colorOf(g.start + k) || '000000'); return { id: g.id, i }; });
 }
 function wst(t, cls) { $('wst').textContent = t; $('wst').className = 'st ' + (cls || ''); }
 let prior = null;
@@ -248,7 +263,20 @@ async function connect() {
     if (st.pl >= 0) warn.push('ha una playlist attiva');
     if (st.udpn && st.udpn.recv) warn.push('riceve la sincronizzazione da altri WLED');
     S.matrix = !!(info.leds && info.leds.matrix);
-    S.warn = (warn.length ? ' Nota: WLED ' + warn.join(', ') + '; durante la scansione verrà ignorato e poi ripristinato.' : '') + (S.matrix ? ' WLED è in modalità 2D (matrice/ledmap): per una nuova scansione rimuovi prima la ledmap (sezione 6).' : '');
+    S.mx = null;
+    if (S.matrix) {
+      const w = info.leds.matrix.w, h = info.leds.matrix.h, all = st.seg || [];
+      const full = all.find(g => g.start === 0 && g.stop === w && (g.startY || 0) === 0 && g.stopY === h);
+      S.mx = { w, h, seg: full ? full.id : (all[0] ? all[0].id : 0), segOk: !!full, cell: null };
+      try { // la ledmap installata dice in quale casella sta ogni LED fisico
+        const o = { cache: 'no-store' }; if (S.cross) o.targetAddressSpace = 'local';
+        const r = await fetch(S.base + '/ledmap.json', o);
+        if (r.ok) { const m = (await r.json()).map || [], c = new Map(); m.forEach((p, k) => { if (p >= 0 && k < w * h) c.set(p, k); }); S.mx.cell = c; }
+      } catch (e) { }
+    }
+    $('bSeg2D').hidden = !(S.mx && !S.mx.segOk);
+    S.warn = (warn.length ? ' Nota: WLED ' + warn.join(', ') + '; durante la scansione verrà ignorato e poi ripristinato.' : '')
+      + (S.mx ? ` WLED è in modalità matrice ${S.mx.w}×${S.mx.h} (ledmap.json).` + (S.mx.segOk ? '' : ' I segmenti non coprono la matrice: per questo resta quasi tutto spento. Premi "Imposta segmento 2D".') + ' Per una nuova scansione rimuovi prima la ledmap (sezione 6).' : '');
     wst(`Connesso a ${info.name} (WLED ${info.ver}) · ` + (segId() === ALL ? `tutti i ${segs.length} segmenti: ${len} LED` : `segmento ${segId()}: ${len} LED`) + '.' + S.warn, 'ok'); save(); return true;
   } catch (e) {
     let msg = 'Connessione non riuscita (' + (e.name === 'AbortError' ? 'timeout' : e.message) + ').';
@@ -456,6 +484,7 @@ async function scan() {
   if (S.busy) return;
   if (!S.stream) { $('sst').textContent = 'Avvia prima la fotocamera.'; return; }
   if (!S.base || !prior) { if (!(await connect())) { $('sst').textContent = 'Connetti prima WLED.'; return; } }
+  if (S.mx) { $('sst').textContent = 'WLED è in modalità matrice (ledmap.json installata): rimuovila dalla sezione 6 prima di scansionare.'; return; }
   const L = scanSegs(), seen = new Set(), phys = [];
   L.forEach(sg => { for (let k = 0; k < sg.len; k++) { const p = sg.start + k; if (!seen.has(p)) { seen.add(p); phys.push(p); } } });
   phys.sort((a, b) => a - b);
@@ -678,7 +707,7 @@ async function showParts() {
   const SG = resultSegs(), off = S.result.phys ? 0 : segStart(), P = S.result.part;
   try {
     await takeOver(SG);
-    const seg = SG.map(g => { const i = []; for (let k = 0; k < g.len; k++) { const p = P[g.start + k - off]; i.push(p > 0 ? hsl2hex((p * 137.5) % 360) : '000000'); } return { id: g.id, i }; });
+    const seg = colorsCmd(SG, ph => { const p = P[ph - off]; return p > 0 ? hsl2hex((p * 137.5) % 360) : null; });
     await api('/json/state', { tt: 0, seg });
     $('pst').textContent = 'Su WLED ogni ramo ha un colore e i collegamenti sono spenti. "Ripristina WLED" (sezione 1) torna allo stato di prima.';
   } catch (e) { $('pst').textContent = 'Errore WLED: ' + e.message; }
@@ -786,7 +815,7 @@ async function sweep() {
     await takeOver(SG);
     for (let s = 0; s <= 40 && !S.stop; s++) {
       const pos = lo - band + (hi - lo + 2 * band) * s / 40, col = hsl2hex((s / 40 * 300) | 0);
-      const seg = SG.map(g => { const i = []; for (let k = 0; k < g.len; k++) { const o = L[g.start + k - off]; i.push(o && Math.abs(o.p[ax] - pos) <= band ? col : '000000'); } return { id: g.id, i }; });
+      const seg = colorsCmd(SG, ph => { const o = L[ph - off]; return o && Math.abs(o.p[ax] - pos) <= band ? col : null; });
       await api('/json/state', { tt: 0, seg }); await sleep(40);
     }
   } catch (e) { $('info').textContent = 'Errore WLED: ' + e.message; }
@@ -919,20 +948,49 @@ async function upload(name, blob) {
   return r.text();
 }
 async function reboot() { try { await api('/json/state', { rb: true }); } catch (e) { } }
+async function waitWled() { await sleep(5000); for (let k = 0; k < 20; k++) { try { await api('/json/info'); return true; } catch (e) { await sleep(2000); } } return false; }
+async function delLedmap() {
+  const o = { cache: 'no-store' }; if (S.cross) o.targetAddressSpace = 'local';
+  const r = await fetch(S.base + '/edit?func=delete&path=/ledmap.json', o);
+  if (r.status === 401) throw new Error('WLED è protetto da PIN');
+  if (!r.ok && r.status !== 404) throw new Error('HTTP ' + r.status + ' (con versioni più vecchie di WLED cancellala da /edit)');
+  return r.status !== 404;
+}
+// un solo segmento 2D che copre tutta la matrice; gli altri segmenti vengono eliminati
+async function setup2D() {
+  if (!S.mx) return;
+  const others = ((prior && prior.seg) || []).filter(g => g.id !== 0).map(g => ({ id: g.id, stop: 0 }));
+  await api('/json/state', { on: true, seg: [{ id: 0, start: 0, stop: S.mx.w, startY: 0, stopY: S.mx.h, on: true, frz: false }, ...others] });
+  await connect();
+}
 function ust(t, c) { $('ust').textContent = t; $('ust').className = 'st ' + (c || ''); }
 $('bUp').onclick = async () => {
   if (!G || S.busy) { ust('Fai prima la ricostruzione 3D.', 'bad'); return; }
   if (!S.base || !prior) { if (!(await connect())) { ust('Connetti prima WLED.', 'bad'); return; } }
   renderGrid(); if (G.lost) { ust('Alcuni LED non hanno una casella: allarga la griglia.', 'bad'); return; }
-  busy(true); ust('Carico ledmap.json…');
+  const withLm = $('withLm').checked, hadLm = !!S.mx;
+  busy(true);
   try {
-    await upload('/ledmap.json', new Blob([ledmapJson()], { type: 'application/json' }));
     ust('Carico map3d.bin…'); await upload('/map3d.bin', new Blob([map3dBin()], { type: 'application/octet-stream' }));
-    await reboot(); prior = null;
-    ust(`Fatto: WLED si sta riavviando con la matrice ${G.W}×${G.H}. Tra qualche secondo scegli un effetto 2D (o uno degli effetti 3D, se hai l'usermod).`, 'ok');
+    if (withLm) {
+      ust('Carico ledmap.json…'); await upload('/ledmap.json', new Blob([ledmapJson()], { type: 'application/json' }));
+      ust('WLED si riavvia…'); await reboot(); prior = null;
+      if (!(await waitWled())) throw new Error('WLED non risponde dopo il riavvio: ricollegati e premi "Imposta segmento 2D"');
+      await connect(); if (S.mx && !S.mx.segOk) await setup2D();
+      ust(`Fatto: matrice ${G.W}×${G.H} e un segmento 2D che la copre tutta. Scegli un effetto 2D o 3D. Se hai un preset di avvio con i vecchi segmenti, aggiornalo, altrimenti al prossimo riavvio torna tutto nero.`, 'ok');
+    } else if (hadLm) {
+      ust('Rimuovo la vecchia ledmap.json…'); await delLedmap();
+      ust('WLED si riavvia…'); await reboot(); prior = null;
+      if (await waitWled()) await connect();
+      ust('Fatto: mappa 3D caricata, ledmap rimossa e segmenti di nuovo 1D. Scegli un effetto 3D su tutti i segmenti dell\'albero.', 'ok');
+    } else {
+      try { await api('/json/state', { map3d: { reload: true } }); } catch (e) { }
+      ust('Fatto: mappa 3D caricata e ricaricata senza riavvio. Scegli un effetto 3D su tutti i segmenti dell\'albero (in Info: "Mappa 3D").', 'ok');
+    }
   } catch (e) { ust('Caricamento non riuscito: ' + e.message, 'bad'); }
   busy(false);
 };
+$('bSeg2D').onclick = async () => { try { await setup2D(); wst('Segmento 2D impostato su tutta la matrice. Se usi un preset di avvio, salvalo di nuovo con questo segmento.', 'ok'); } catch (e) { wst('Errore: ' + e.message, 'bad'); } };
 $('bLm').onclick = () => { if (G) download('ledmap.json', ledmapJson(), 'application/json'); };
 $('bBin').onclick = () => { if (G) download('map3d.bin', map3dBin(), 'application/octet-stream'); };
 $('bRm').onclick = async () => {
@@ -941,12 +999,10 @@ $('bRm').onclick = async () => {
   delete b.dataset.armed; b.textContent = 'Rimuovi ledmap da WLED';
   if (!S.base) setBase();
   try {
-    const o = { cache: 'no-store' }; if (S.cross) o.targetAddressSpace = 'local';
-    const r = await fetch(S.base + '/edit?func=delete&path=/ledmap.json', o);
-    if (r.status === 401) throw new Error('WLED è protetto da PIN');
-    if (r.status === 404) { ust('Su WLED non c\'è nessuna ledmap.json.', 'ok'); return; }
-    if (!r.ok) throw new Error('HTTP ' + r.status + ' (con versioni più vecchie di WLED cancellala da /edit)');
-    await reboot(); prior = null; ust('Ledmap rimossa, WLED si sta riavviando: poi riconnettiti per scansionare.', 'ok');
+    if (!(await delLedmap())) { ust('Su WLED non c\'è nessuna ledmap.json.', 'ok'); return; }
+    await reboot(); prior = null; ust('Ledmap rimossa, WLED si sta riavviando…');
+    if (await waitWled()) await connect();
+    ust('Ledmap rimossa: WLED è tornato a segmenti 1D.', 'ok');
   } catch (e) { ust('Non riuscito: ' + e.message, 'bad'); }
 };
 ['proj', 'rot', 'gw', 'gh'].forEach(i => $(i).addEventListener('input', renderGrid));
