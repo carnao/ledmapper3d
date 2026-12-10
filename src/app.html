@@ -231,14 +231,38 @@ function lightPhys(p, col = 'FFFFFF', L = scanSegs()) {
   let done = false;
   return api('/json/state', { tt: 0, seg: L.map(s => { const i = [0, s.len, '000000']; if (!done && p >= s.start && p < s.start + s.len) { i.push(p - s.start, col); done = true; } return { id: s.id, i }; }) });
 }
-// colori per LED fisico -> segmenti WLED. colorOf(p) restituisce 'RRGGBB' oppure null (spento)
-function colorsCmd(L, colorOf) {
+// colori per LED fisico -> WLED. colorOf(p) restituisce 'RRGGBB' oppure null (spento).
+// Il buffer JSON di WLED (24 KB sull'ESP32) non regge un colore per ogni LED: si mandano tratti [inizio, fine, colore]
+// e, se servono, più richieste da al massimo MAXE elementi. La prima richiesta spegne tutto il segmento.
+async function sendColors(L, colorOf) {
+  const MAXE = 240, jobs = [];
+  const runs = (list, len) => {   // list: [indice, colore] ordinati -> elementi di "i"
+    const out = []; let k = 0;
+    while (k < list.length) {
+      let j = k; while (j + 1 < list.length && list[j + 1][0] === list[j][0] + 1 && list[j + 1][1] === list[k][1]) j++;
+      out.push(j > k ? [list[k][0], list[j][0] + 1, list[k][1]] : [list[k][0], list[k][1]]);
+      k = j + 1;
+    }
+    return out;
+  };
   if (S.mx) {
-    const i = [0, S.mx.w * S.mx.h, '000000'];
-    if (S.mx.cell) for (const [p, c] of S.mx.cell) { const col = colorOf(p); if (col && col !== '000000') i.push(c, col); }
-    return [{ id: S.mx.seg, i }];
+    const list = [];
+    if (S.mx.cell) for (const [p, c] of S.mx.cell) { const col = colorOf(p); if (col && col !== '000000') list.push([c, col]); }
+    list.sort((a, b) => a[0] - b[0]);
+    jobs.push({ id: S.mx.seg, len: S.mx.w * S.mx.h, items: runs(list) });
+  } else for (const g of L) {
+    const list = []; for (let k = 0; k < g.len; k++) { const col = colorOf(g.start + k); if (col && col !== '000000') list.push([k, col]); }
+    jobs.push({ id: g.id, len: g.len, items: runs(list) });
   }
-  return L.map(g => { const i = []; for (let k = 0; k < g.len; k++) i.push(colorOf(g.start + k) || '000000'); return { id: g.id, i }; });
+  // prima richiesta: tutti i segmenti a nero + quanti più tratti ci stanno
+  let req = jobs.map(j => ({ id: j.id, i: [0, j.len, '000000'] })), cnt = 3 * jobs.length, sent = false;
+  const flush = async () => { await api('/json/state', { tt: 0, seg: req }); req = []; cnt = 0; sent = true; };
+  for (const j of jobs) for (const it of j.items) {
+    if (cnt + it.length > MAXE) await flush();
+    let e = req.find(r => r.id === j.id); if (!e) { e = { id: j.id, i: [] }; req.push(e); }
+    e.i.push(...it); cnt += it.length;
+  }
+  if (req.length || !sent) await flush();
 }
 function wst(t, cls) { $('wst').textContent = t; $('wst').className = 'st ' + (cls || ''); }
 let prior = null;
@@ -707,8 +731,7 @@ async function showParts() {
   const SG = resultSegs(), off = S.result.phys ? 0 : segStart(), P = S.result.part;
   try {
     await takeOver(SG);
-    const seg = colorsCmd(SG, ph => { const p = P[ph - off]; return p > 0 ? hsl2hex((p * 137.5) % 360) : null; });
-    await api('/json/state', { tt: 0, seg });
+    await sendColors(SG, ph => { const p = P[ph - off]; return p > 0 ? hsl2hex((p * 137.5) % 360) : null; });
     $('pst').textContent = 'Su WLED ogni ramo ha un colore e i collegamenti sono spenti. "Ripristina WLED" (sezione 1) torna allo stato di prima.';
   } catch (e) { $('pst').textContent = 'Errore WLED: ' + e.message; }
 }
@@ -815,8 +838,7 @@ async function sweep() {
     await takeOver(SG);
     for (let s = 0; s <= 40 && !S.stop; s++) {
       const pos = lo - band + (hi - lo + 2 * band) * s / 40, col = hsl2hex((s / 40 * 300) | 0);
-      const seg = colorsCmd(SG, ph => { const o = L[ph - off]; return o && Math.abs(o.p[ax] - pos) <= band ? col : null; });
-      await api('/json/state', { tt: 0, seg }); await sleep(40);
+      await sendColors(SG, ph => { const o = L[ph - off]; return o && Math.abs(o.p[ax] - pos) <= band ? col : null; }); await sleep(40);
     }
   } catch (e) { $('info').textContent = 'Errore WLED: ' + e.message; }
   await restore(); busy(false);
