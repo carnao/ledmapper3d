@@ -52,7 +52,7 @@ code{background:#0e1014;padding:1px 5px;border-radius:5px;font-size:13px;overflo
 <label>Numero LED<input id="leds" type="number" min="1" value="0"></label>
 </div>
 <div class="row"><button class="p" id="bConn">Connetti</button><button id="bAll">Accendi tutti</button><button id="bTest">Prova un LED</button><button id="bRestore">Ripristina WLED</button><button id="bSeg2D" hidden>Imposta segmento 2D</button></div>
-<div class="row"><button id="bDiag">Diagnostica</button><button id="bUnfreeze">Sblocca segmenti</button><button id="bDiagCopy" hidden>Copia diagnostica</button></div>
+<div class="row"><button id="bDiag">Diagnostica</button><button id="bOutTest">Test uscita</button><button id="bUnfreeze">Sblocca segmenti</button><button id="bDiagCopy" hidden>Copia diagnostica</button></div>
 <pre id="diag" hidden></pre>
 <div class="st" id="wst">Non connesso.</div>
 <details><summary>Impostazioni di scansione</summary>
@@ -1062,7 +1062,7 @@ async function scan() {
   try { wake && wake.release(); } catch (e) { }
   busy(false);
 }
-function busy(b) { S.busy = b; ['bScan', 'bRec', 'bSweep', 'bConn', 'bAll', 'bUp', 'bRm', 'bMask', 'bAutoMask', 'bClearMask', 'zoom'].forEach(i => $(i).disabled = b); $('bStop').disabled = !b; }
+function busy(b) { S.busy = b; ['bScan', 'bRec', 'bSweep', 'bConn', 'bAll', 'bOutTest', 'bUp', 'bRm', 'bMask', 'bAutoMask', 'bClearMask', 'zoom'].forEach(i => $(i).disabled = b); $('bStop').disabled = !b; }
 function renderViews() {
   const n = N();
   $('views').innerHTML = S.views.map((v, i) => `<div class="v"><img alt="" src="${v.thumb || ''}"><div><span>Vista ${i + 1} · ${v.pts.filter(Boolean).length}/${v.ranges ? v.ranges.reduce((a, r) => a + r[2], 0) : v.pts.length}${v.ranges ? (v.ranges.length > 1 ? ' · tutti' : ' · seg ' + v.ranges[0][0]) : ' · seg ?'}${v.zoom && v.zoom != 1 ? ' · ' + (+v.zoom).toFixed(1) + '×' : ''}</span><button data-del="${i}">Elimina</button></div></div>`).join('');
@@ -1562,6 +1562,43 @@ async function diagnose() {
   $('diag').hidden = false; $('diag').textContent = txt; $('bDiagCopy').hidden = false; S.diagTxt = txt;
   wst(bad.length ? `Trovati ${bad.length} problemi (dettagli sotto).` + (bad.some(b => /congelato|spento|luminosità/.test(b)) ? ' Premi "Sblocca segmenti".' : '') : 'Diagnostica completata: nessun problema evidente.', bad.length ? 'bad' : 'ok');
 }
+// prova passo per passo cosa esce davvero da WLED (GET /json/live = colori inviati ai LED, campionati)
+async function outputTest() {
+  if (!S.base || !prior) { if (!(await connect())) return; }
+  if (S.busy) return; busy(true);
+  const lines = [], R = S.result;
+  const segsAll = (prior && prior.seg) || [];
+  // segmenti dell'albero = quelli che contengono LED del risultato
+  let T = segsAll.filter(g => R && R.phys ? R.leds.slice(g.start, g.stop).some(Boolean) : g.id === segId()).map(g => ({ id: g.id, start: g.start, len: g.stop - g.start }));
+  if (!T.length) T = scanSegs();
+  const live = async () => {
+    const j = await api('/json/live'), n = j.n || 1;
+    return T.map(g => { let on = 0, tot = 0; j.leds.forEach((c, k) => { const i = k * n; if (i >= g.start && i < g.start + g.len) { tot++; if (c !== '000000') on++; } }); return `seg ${g.id}: ${on}/${tot}`; }).join(', ') + ` (campione 1 LED ogni ${n})`;
+  };
+  const step = async (name, fn, wait = 700) => { try { await fn(); await sleep(wait); lines.push(`${name}: ${await live()}`); } catch (e) { lines.push(`${name}: ERRORE ${e.message}`); } };
+  try {
+    lines.push('Segmenti dell\'albero: ' + T.map(g => `${g.id} (LED ${g.start}–${g.start + g.len - 1})`).join(', '));
+    const info = await api('/json/info'); lines.push('Mappa 3D: ' + ((info.u || {})['Mappa 3D'] || ['assente']).join(''));
+    await step('1. stato attuale', async () => { }, 0);
+    await step('2. colore fisso rosso', () => api('/json/state', { on: true, bri: 128, seg: T.map(g => ({ id: g.id, on: true, frz: false, bri: 255, fx: 0, col: [[255, 0, 0]] })) }));
+    const j0 = await api('/json/live'), nn = j0.n || 1;
+    const firstLed = R && R.phys ? R.leds.findIndex((o, i) => o && i % nn === 0) : T[0].start;
+    await step(`3. un solo LED (n. ${firstLed})`, async () => { await takeOver(T); await allOff(T); await lightPhys(firstLed, 'FFFFFF', T); });
+    if (R) {
+      const ys = R.leds.filter(Boolean).map(o => o.p[1]).sort((a, b) => a - b), med = ys[ys.length >> 1], off = R.phys ? 0 : segStart();
+      await step('4. metà alta dell\'albero (come Prova onda)', () => sendColors(T, ph => { const o = R.leds[ph - off]; return o && o.p[1] > med ? 'FF0000' : null; }));
+    }
+    const eff = await api('/json/eff').catch(() => []), id3 = eff.findIndex(e => /^3D Rumore/.test(e)), idR = eff.findIndex(e => /^3D Rami/.test(e));
+    lines.push(`Effetti 3D nel firmware: ${eff.filter(e => /^3D /.test(e)).length} (3D Rumore = ${id3}, 3D Rami = ${idR})`);
+    if (id3 >= 0) await step('5. effetto 3D Rumore', () => api('/json/state', { on: true, bri: 128, seg: T.map(g => ({ id: g.id, on: true, frz: false, bri: 255, fx: id3, sx: 128, ix: 128, pal: 11 })) }), 1200);
+    if (idR >= 0) await step('6. effetto 3D Rami', () => api('/json/state', { seg: T.map(g => ({ id: g.id, fx: idR })) }), 1200);
+  } catch (e) { lines.push('ERRORE: ' + e.message); }
+  await restore();
+  const txt = 'TEST USCITA (LED accesi / LED campionati)\n' + lines.join('\n');
+  $('diag').hidden = false; $('diag').textContent = txt; $('bDiagCopy').hidden = false; S.diagTxt = txt;
+  wst('Test completato: risultati sotto. "Copia diagnostica" per mandarli.', 'ok');
+  busy(false);
+}
 async function unfreeze() {
   if (!S.base) setBase();
   try {
@@ -1571,6 +1608,7 @@ async function unfreeze() {
   } catch (e) { wst('Errore: ' + e.message, 'bad'); }
 }
 $('bDiag').onclick = diagnose;
+$('bOutTest').onclick = outputTest;
 $('bUnfreeze').onclick = unfreeze;
 $('bDiagCopy').onclick = async () => { try { await navigator.clipboard.writeText(S.diagTxt || ''); $('bDiagCopy').textContent = 'Copiato'; } catch (e) { $('bDiagCopy').textContent = 'Copia non riuscita'; } setTimeout(() => $('bDiagCopy').textContent = 'Copia diagnostica', 1800); };
 $('bSeg2D').onclick = async () => { try { await setup2D(); wst('Segmento 2D impostato su tutta la matrice. Se usi un preset di avvio, salvalo di nuovo con questo segmento.', 'ok'); } catch (e) { wst('Errore: ' + e.message, 'bad'); } };
