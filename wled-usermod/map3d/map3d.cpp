@@ -236,6 +236,122 @@ uint16_t fx_branches() {
 }
 const char _data_FX_3D_BRANCHES[] PROGMEM = "3D Rami@!,Onde,Sfasamento rami,,,Crescita,Colore unico;;!;12;sx=96,ix=0,c1=96,pal=11";
 
+// Stagioni: estate (chioma verde mossa dal vento) -> autunno (ingiallisce e le foglie cadono)
+// -> inverno (rami spogli, la neve scende e si accumula) -> primavera (la neve si scioglie, spuntano le gemme).
+// sx = durata del ciclo (20 s .. 5 min), ix = quantità di neve e foglie, c1 = vento, c2 = altezza del tronco,
+// c3 = stagione fissa (0 = ciclo, poi estate / autunno / inverno / primavera), o1 = foglie che cadono, o2 = neve che si accumula.
+namespace seasons {
+struct Flake { int16_t x, y, z; int8_t vx; uint8_t kind, life, pad; };  // kind 0 = libero, 1 = neve, 2 = foglia
+constexpr int NF = 48;
+inline uint8_t rnd8(uint32_t i) { i ^= i >> 16; i *= 0x7feb352dU; i ^= i >> 15; i *= 0x846ca68bU; i ^= i >> 16; return i & 0xFF; }
+inline uint32_t mix(uint32_t a, uint32_t b, uint8_t t) {  // da a (t = 0) a b (t = 255)
+  return RGBW32(R(a) + (((int)R(b) - R(a)) * t >> 8), G(a) + (((int)G(b) - G(a)) * t >> 8), B(a) + (((int)B(b) - B(a)) * t >> 8), 0);
+}
+constexpr uint32_t GREEN = 0x0F8C0A, YOUNG = 0x6EC814, YELLOW = 0xE6B400, ORANGE = 0xE65A00, RED = 0x961E00,
+                   BARK = 0x3C1E08, SNOW = 0xDCEBFF, LEAF_FALL = 0xF07800;
+}
+
+uint16_t fx_seasons() {
+  using namespace seasons;
+  const uint16_t n = m3d.n;
+  if (!m3d.loaded || !n) { SEGMENT.fill(SEGCOLOR(0)); return FRAMETIME; }
+  if (!SEGENV.allocateData(2 * n + NF * sizeof(Flake))) { SEGMENT.fill(BLACK); return FRAMETIME; }
+  uint8_t *leaf = SEGENV.data, *snow = SEGENV.data + n;
+  Flake *fl = reinterpret_cast<Flake *>(SEGENV.data + 2 * n);
+  if (SEGENV.call == 0) { memset(leaf, 255, n); memset(snow, 0, n); SEGENV.step = strip.now; }
+
+  const uint32_t period = 300000UL - (uint32_t)SEGMENT.speed * 1098UL;           // 300 s .. 20 s
+  float t = (float)(strip.now % period) / period;                                  // 0..1 nel ciclo
+  if (SEGMENT.custom3) t = 0.125f + 0.25f * ((SEGMENT.custom3 - 1) / 8 % 4);         // stagione fissa (metà stagione)
+  const int season = (int)(t * 4) & 3;                                             // 0 estate, 1 autunno, 2 inverno, 3 primavera
+  const float a = t * 4 - (int)(t * 4);                                            // avanzamento nella stagione 0..1
+  const uint32_t dt = min<uint32_t>(strip.now - SEGENV.step, 200); SEGENV.step = strip.now;
+  const uint8_t trunkY = SEGMENT.custom2, density = SEGMENT.intensity;
+
+  // ---- stato per LED (foglie e neve)
+  for (uint16_t i = 0; i < n; i++) {
+    const uint8_t *p = m3d.at(i); if (!p) continue;
+    const uint8_t r = rnd8(i * 7919 + 13);
+    const bool crown = p[1] >= trunkY;
+    switch (season) {
+      case 0: if (crown) leaf[i] = qadd(leaf[i], dt / 4 + 1); if (snow[i]) snow[i] = snow[i] > dt / 8 ? snow[i] - dt / 8 : 0; break;
+      case 1:  // la foglia cade quando l'autunno supera la sua soglia personale
+        if (crown && leaf[i] == 255 && a > 0.45f + r / 255.0f * 0.5f) {
+          leaf[i] = 0;
+          if (SEGMENT.check1 && rnd8(i + strip.now) < 64 + density / 2)
+            for (int k = 0; k < NF; k++) if (!fl[k].kind) { fl[k] = { p[0], p[1], p[2], (int8_t)(rnd8(i * 3) / 32 - 4), 2, 255, 0 }; break; }
+        }
+        break;
+      case 2: {  // la neve copre a poco a poco, prima i LED più in alto
+        if (crown) leaf[i] = 0;
+        if (SEGMENT.check2) {
+          const float hi = p[1] / 255.0f, cover = a * 1.6f - (r / 255.0f) * 0.5f - (1.0f - hi) * 0.6f;
+          const uint8_t target = (uint8_t)(constrain(cover, 0.0f, 1.0f) * (crown ? 235 : 150));
+          if (snow[i] < target) snow[i] = qadd(snow[i], dt / 16 + 1);
+        }
+        break;
+      }
+      case 3:  // la neve si scioglie, poi spuntano le gemme
+        if (snow[i] && rnd8(i + strip.now / 64) < 96) { const uint8_t m = dt / 24 + 1; snow[i] = snow[i] > m ? snow[i] - m : 0; }
+        if (crown && a > 0.3f + r / 255.0f * 0.5f) leaf[i] = qadd(leaf[i], dt / 3 + 1);
+        break;
+    }
+    if (!crown) leaf[i] = 0;
+  }
+
+  // ---- neve che scende (solo in inverno) partendo sopra un LED a caso, così attraversa i rami
+  if (season == 2 && a < 0.85f && rnd8(strip.now * 31 + SEGENV.call) < 8 + density / 3) {
+    const uint16_t i = (uint16_t)((rnd8(strip.now) << 8 | rnd8(strip.now * 17 + 5)) % n);
+    const uint8_t *p = m3d.at(i);
+    if (p) for (int k = 0; k < NF; k++) if (!fl[k].kind) { fl[k] = { p[0], 270, p[2], (int8_t)(rnd8(i) / 64 - 2), 1, 255, 0 }; break; }
+  }
+  // ---- movimento dei fiocchi e delle foglie (unità: 1/256 del cubo per ms * ...)
+  for (int k = 0; k < NF; k++) {
+    Flake &f = fl[k]; if (!f.kind) continue;
+    const int fall = f.kind == 1 ? (int)dt * 3 / 40 + 1 : (int)dt * 4 / 40 + 1;       // neve ~75 u/s, foglie ~100 u/s
+    f.y -= fall;
+    if (f.kind == 2) f.x += (int)(s8((uint8_t)(f.y * 3 + k * 40)) - 128) * (int)dt / 4000;  // la foglia ondeggia
+    else f.x += f.vx * (int)dt / 200;
+    if (f.y < -20) f.kind = 0;
+  }
+
+  const uint8_t wind = SEGMENT.custom1;
+  const uint16_t tn = strip.now / 6;
+  renderPhys([&](uint16_t i, const uint8_t *p) -> uint32_t {
+    if (i >= n) return BLACK;
+    const uint8_t r = rnd8(i * 7919 + 13);
+    uint32_t c;
+    if (p[1] < trunkY) c = BARK;  // tronco
+    else {
+      uint32_t lc;  // colore della foglia
+      if (season == 1) {  // ingiallisce: verde -> giallo -> arancio -> rosso, ogni foglia con il suo ritmo
+        const float g = constrain(a * 1.8f - r / 255.0f * 0.6f, 0.0f, 1.0f) * 3.0f;
+        lc = g < 1 ? mix(GREEN, YELLOW, (uint8_t)(g * 255)) : g < 2 ? mix(YELLOW, ORANGE, (uint8_t)((g - 1) * 255)) : mix(ORANGE, RED, (uint8_t)((g - 2) * 255));
+      } else if (season == 3) lc = mix(YOUNG, GREEN, (uint8_t)(a * 255));
+      else lc = GREEN;
+      if (season == 0 || season == 3) {  // vento: la chioma tremola
+        const uint8_t v = inoise8(p[0] * 3 + tn, p[1] * 3, p[2] * 3 + tn / 2);
+        lc = dim(lc, 255 - sc8(wind, 255 - v) * 3 / 4);
+      }
+      c = mix(dim(BARK, 170), lc, leaf[i]);  // senza foglia resta il ramo spoglio, appena acceso
+    }
+    if (snow[i]) c = mix(c, SNOW, snow[i]);
+    // fiocchi e foglie che passano vicino a questo LED
+    for (int k = 0; k < NF; k++) {
+      const Flake &f = fl[k]; if (!f.kind) continue;
+      const int dx = p[0] - f.x, dy = p[1] - f.y, dz = p[2] - f.z, d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < 120) {
+        const uint8_t b = 255 - d2 * 2;
+        c = mix(c, f.kind == 1 ? SNOW : LEAF_FALL, b);
+        if (f.kind == 1 && SEGMENT.check2 && season == 2) snow[i] = qadd(snow[i], 6);  // il fiocco si posa
+      }
+    }
+    return c;
+  });
+  return FRAMETIME;
+}
+const char _data_FX_3D_SEASONS[] PROGMEM = "3D Stagioni@Durata ciclo,Neve e foglie,Vento,Altezza tronco,Stagione fissa,Foglie che cadono,Neve che si accumula;;;12;sx=160,ix=128,c1=128,c2=85,c3=0,o1=1,o2=1";
+
 // ---------------------------------------------------------------- compatibilità 0.15 / main
 // Nel ramo main gli effetti sono void(), in 0.15 uint16_t(): la conversione sceglie quella giusta.
 typedef void (*fx_void_t)();
@@ -264,6 +380,7 @@ class Map3DUsermod : public Usermod {
     strip.addEffect(255, fx<fx_spin>(), _data_FX_3D_SPIN);
     strip.addEffect(255, fx<fx_audio>(), _data_FX_3D_AUDIO);
     strip.addEffect(255, fx<fx_branches>(), _data_FX_3D_BRANCHES);
+    strip.addEffect(255, fx<fx_seasons>(), _data_FX_3D_SEASONS);
   }
 
   void loop() override {

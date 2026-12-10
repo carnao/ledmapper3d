@@ -14,6 +14,7 @@ L'usermod legge il file all'avvio; in **Info** compare "Mappa 3D: N LED".
 | 3D Rumore | rumore di Perlin 3D (nuvole di colore) | velocità, zoom, contrasto |
 | 3D Rotazione | bracci a spirale attorno all'asse verticale | velocità, n. bracci, torsione, solo bracci |
 | 3D Livello audio | il volume riempie dal basso o dal centro; opzione spettro attorno all'asse | caduta picco, guadagno, dal centro, spettro (colore 2 = picco) |
+| 3D Stagioni | estate verde e mossa dal vento → autunno (ingiallisce, le foglie cadono) → inverno (neve che scende e si accumula) → primavera (si scioglie, spuntano le gemme) | durata ciclo (20 s–5 min), neve e foglie, vento, altezza tronco, stagione fissa (0 = ciclo), foglie che cadono, neve che si accumula |
 | 3D Rami | la linfa sale lungo ogni ramo dalla base alla punta, un colore per ramo | velocità, n. onde, sfasamento tra i rami, crescita (si riempie e si spegne), colore unico |
 
 I LED segnati nell'app come **collegamenti** tra i rami restano sempre spenti negli effetti 3D.
