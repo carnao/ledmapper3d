@@ -247,8 +247,8 @@ inline uint8_t rnd8(uint32_t i) { i ^= i >> 16; i *= 0x7feb352dU; i ^= i >> 15; 
 inline uint32_t mix(uint32_t a, uint32_t b, uint8_t t) {  // da a (t = 0) a b (t = 255)
   return RGBW32(R(a) + (((int)R(b) - R(a)) * t >> 8), G(a) + (((int)G(b) - G(a)) * t >> 8), B(a) + (((int)B(b) - B(a)) * t >> 8), 0);
 }
-constexpr uint32_t GREEN = 0x0F8C0A, YOUNG = 0x6EC814, YELLOW = 0xE6B400, ORANGE = 0xE65A00, RED = 0x961E00,
-                   BARK = 0x3C1E08, SNOW = 0xDCEBFF, LEAF_FALL = 0xF07800;
+constexpr uint32_t S_GREEN = 0x0F8C0A, S_YOUNG = 0x6EC814, S_YELLOW = 0xE6B400, S_ORANGE = 0xE65A00, S_RED = 0x961E00,
+                   S_BARK = 0x3C1E08, S_SNOW = 0xDCEBFF, S_LEAF_FALL = 0xF07800;
 }
 
 uint16_t fx_seasons() {
@@ -321,28 +321,28 @@ uint16_t fx_seasons() {
     if (i >= n) return BLACK;
     const uint8_t r = rnd8(i * 7919 + 13);
     uint32_t c;
-    if (p[1] < trunkY) c = BARK;  // tronco
+    if (p[1] < trunkY) c = S_BARK;  // tronco
     else {
       uint32_t lc;  // colore della foglia
       if (season == 1) {  // ingiallisce: verde -> giallo -> arancio -> rosso, ogni foglia con il suo ritmo
         const float g = constrain(a * 1.8f - r / 255.0f * 0.6f, 0.0f, 1.0f) * 3.0f;
-        lc = g < 1 ? mix(GREEN, YELLOW, (uint8_t)(g * 255)) : g < 2 ? mix(YELLOW, ORANGE, (uint8_t)((g - 1) * 255)) : mix(ORANGE, RED, (uint8_t)((g - 2) * 255));
-      } else if (season == 3) lc = mix(YOUNG, GREEN, (uint8_t)(a * 255));
-      else lc = GREEN;
+        lc = g < 1 ? mix(S_GREEN, S_YELLOW, (uint8_t)(g * 255)) : g < 2 ? mix(S_YELLOW, S_ORANGE, (uint8_t)((g - 1) * 255)) : mix(S_ORANGE, S_RED, (uint8_t)((g - 2) * 255));
+      } else if (season == 3) lc = mix(S_YOUNG, S_GREEN, (uint8_t)(a * 255));
+      else lc = S_GREEN;
       if (season == 0 || season == 3) {  // vento: la chioma tremola
         const uint8_t v = inoise8(p[0] * 3 + tn, p[1] * 3, p[2] * 3 + tn / 2);
         lc = dim(lc, 255 - sc8(wind, 255 - v) * 3 / 4);
       }
-      c = mix(dim(BARK, 170), lc, leaf[i]);  // senza foglia resta il ramo spoglio, appena acceso
+      c = mix(dim(S_BARK, 170), lc, leaf[i]);  // senza foglia resta il ramo spoglio, appena acceso
     }
-    if (snow[i]) c = mix(c, SNOW, snow[i]);
+    if (snow[i]) c = mix(c, S_SNOW, snow[i]);
     // fiocchi e foglie che passano vicino a questo LED
     for (int k = 0; k < NF; k++) {
       const Flake &f = fl[k]; if (!f.kind) continue;
       const int dx = p[0] - f.x, dy = p[1] - f.y, dz = p[2] - f.z, d2 = dx * dx + dy * dy + dz * dz;
       if (d2 < 120) {
         const uint8_t b = 255 - d2 * 2;
-        c = mix(c, f.kind == 1 ? SNOW : LEAF_FALL, b);
+        c = mix(c, f.kind == 1 ? S_SNOW : S_LEAF_FALL, b);
         if (f.kind == 1 && SEGMENT.check2 && season == 2) snow[i] = qadd(snow[i], 6);  // il fiocco si posa
       }
     }
