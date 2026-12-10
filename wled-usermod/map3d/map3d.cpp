@@ -239,7 +239,8 @@ const char _data_FX_3D_BRANCHES[] PROGMEM = "3D Rami@!,Onde,Sfasamento rami,,,Cr
 // Stagioni: estate (chioma verde mossa dal vento) -> autunno (ingiallisce e le foglie cadono)
 // -> inverno (rami spogli, la neve scende e si accumula) -> primavera (la neve si scioglie, spuntano le gemme).
 // sx = durata del ciclo (20 s .. 5 min), ix = quantità di neve e foglie, c1 = vento, c2 = altezza del tronco,
-// c3 = stagione fissa (0 = ciclo, poi estate / autunno / inverno / primavera), o1 = foglie che cadono, o2 = neve che si accumula.
+// c3 = stagione fissa (0 = ciclo, poi estate / autunno / inverno / primavera), o1 = foglie che cadono, o2 = neve che si accumula,
+// o3 = fiori colorati che sbocciano in primavera e sfioriscono all'inizio dell'estate.
 namespace seasons {
 struct Flake { int16_t x, y, z; int8_t vx; uint8_t kind, life, pad; };  // kind 0 = libero, 1 = neve, 2 = foglia
 constexpr int NF = 48;
@@ -249,6 +250,14 @@ inline uint32_t mix(uint32_t a, uint32_t b, uint8_t t) {  // da a (t = 0) a b (t
 }
 constexpr uint32_t S_GREEN = 0x0F8C0A, S_YOUNG = 0x6EC814, S_YELLOW = 0xE6B400, S_ORANGE = 0xE65A00, S_RED = 0x961E00,
                    S_BARK = 0x3C1E08, S_SNOW = 0xDCEBFF, S_LEAF_FALL = 0xF07800;
+constexpr uint32_t FLOWERS[] = { 0xFF3C8C, 0xFFD200, 0xB43CFF, 0xFF2814, 0xFFAAC8 };  // rosa, giallo, lilla, rosso, rosa chiaro
+// quanto è aperto il fiore del LED (0..1): sboccia nella seconda metà della primavera, sfiorisce nella prima metà dell'estate
+inline float flowerAmount(int season, float a, uint8_t r) {
+  const float q = r / 255.0f;
+  if (season == 3) return constrain((a - (0.5f + q * 0.35f)) * 8.0f, 0.0f, 1.0f);
+  if (season == 0) return constrain(1.0f - (a - q * 0.25f) * 4.0f, 0.0f, 1.0f);
+  return 0.0f;
+}
 }
 
 uint16_t fx_seasons() {
@@ -262,7 +271,10 @@ uint16_t fx_seasons() {
 
   const uint32_t period = 300000UL - (uint32_t)SEGMENT.speed * 1098UL;           // 300 s .. 20 s
   float t = (float)(strip.now % period) / period;                                  // 0..1 nel ciclo
-  if (SEGMENT.custom3) t = 0.125f + 0.25f * ((SEGMENT.custom3 - 1) / 8 % 4);         // stagione fissa (metà stagione)
+  if (SEGMENT.custom3) {                                                           // stagione fissa
+    const int k = (SEGMENT.custom3 - 1) / 8 % 4;
+    t = 0.25f * k + (k == 3 ? 0.235f : 0.125f);   // la primavera fissa si ferma con i fiori aperti
+  }
   const int season = (int)(t * 4) & 3;                                             // 0 estate, 1 autunno, 2 inverno, 3 primavera
   const float a = t * 4 - (int)(t * 4);                                            // avanzamento nella stagione 0..1
   const uint32_t dt = min<uint32_t>(strip.now - SEGENV.step, 200); SEGENV.step = strip.now;
@@ -334,6 +346,21 @@ uint16_t fx_seasons() {
         lc = dim(lc, 255 - sc8(wind, 255 - v) * 3 / 4);
       }
       c = mix(dim(S_BARK, 170), lc, leaf[i]);  // senza foglia resta il ramo spoglio, appena acceso
+      // fiori: una parte dei LED della chioma (di più verso le punte dei rami, se ci sono i rami)
+      if (SEGMENT.check3 && (season == 3 || season == 0)) {
+        const uint8_t rf = rnd8(i * 131 + 7), tip = m3d.tpos ? m3d.tpos[i] : 160;
+        const uint16_t chance = (uint16_t)(20 + density / 3) * (96 + tip) / 255;   // ~8–45% dei LED
+        if (rf < chance) {
+          const float fa = flowerAmount(season, a, rnd8(i * 53 + 3));
+          if (fa > 0) {
+            const uint32_t fc = FLOWERS[rnd8(i * 977 + 11) % 5];
+            // lampo quando sboccia
+            const uint8_t pop = (season == 3 && fa > 0.0f && fa < 1.0f) ? (uint8_t)(255 * (1.0f - fabsf(fa - 0.5f) * 2.0f)) : 0;
+            c = mix(c, fc, (uint8_t)(fa * 255));
+            if (pop) c = mix(c, 0xFFFFFF, pop / 3);
+          }
+        }
+      }
     }
     if (snow[i]) c = mix(c, S_SNOW, snow[i]);
     // fiocchi e foglie che passano vicino a questo LED
@@ -350,7 +377,7 @@ uint16_t fx_seasons() {
   });
   return FRAMETIME;
 }
-const char _data_FX_3D_SEASONS[] PROGMEM = "3D Stagioni@Durata ciclo,Neve e foglie,Vento,Altezza tronco,Stagione fissa,Foglie che cadono,Neve che si accumula;;;12;sx=160,ix=128,c1=128,c2=85,c3=0,o1=1,o2=1";
+const char _data_FX_3D_SEASONS[] PROGMEM = "3D Stagioni@Durata ciclo,Neve e foglie,Vento,Altezza tronco,Stagione fissa,Foglie che cadono,Neve che si accumula,Fiori;;;12;sx=160,ix=128,c1=128,c2=85,c3=0,o1=1,o2=1,o3=1";
 
 // ---------------------------------------------------------------- compatibilità 0.15 / main
 // Nel ramo main gli effetti sono void(), in 0.15 uint16_t(): la conversione sceglie quella giusta.
