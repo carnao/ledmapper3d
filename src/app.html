@@ -52,6 +52,8 @@ code{background:#0e1014;padding:1px 5px;border-radius:5px;font-size:13px;overflo
 <label>Numero LED<input id="leds" type="number" min="1" value="0"></label>
 </div>
 <div class="row"><button class="p" id="bConn">Connetti</button><button id="bAll">Accendi tutti</button><button id="bTest">Prova un LED</button><button id="bRestore">Ripristina WLED</button><button id="bSeg2D" hidden>Imposta segmento 2D</button></div>
+<div class="row"><button id="bDiag">Diagnostica</button><button id="bUnfreeze">Sblocca segmenti</button><button id="bDiagCopy" hidden>Copia diagnostica</button></div>
+<pre id="diag" hidden></pre>
 <div class="st" id="wst">Non connesso.</div>
 <details><summary>Impostazioni di scansione</summary>
 <div class="grid" style="margin-top:8px">
@@ -321,7 +323,7 @@ function syncLeds() {
   $('leds').disabled = all;
 }
 async function restore() {
-  if (!prior) { try { await api('/json/state', { seg: scanSegs().map(s => ({ id: s.id, frz: false })) }); } catch (e) { } return; }
+  if (!prior) { try { const st = await api('/json/state'); await api('/json/state', { seg: (st.seg || []).map(s => ({ id: s.id, frz: false })) }); } catch (e) { } return; }
   const p = JSON.parse(JSON.stringify(prior)); p.tt = 0; p.lor = prior.lor || 0;
   if (p.udpn) { p.udpn = { rgrp: prior.udpn.rgrp, sgrp: prior.udpn.sgrp, send: prior.udpn.send, nn: true }; }
   if (Array.isArray(p.seg)) p.seg.forEach(s => s.frz = false);
@@ -1012,6 +1014,51 @@ $('bUp').onclick = async () => {
   } catch (e) { ust('Caricamento non riuscito: ' + e.message, 'bad'); }
   busy(false);
 };
+// ---------- diagnostica ----------
+async function fileSize(path) {
+  try { const o = { cache: 'no-store' }; if (S.cross) o.targetAddressSpace = 'local'; const r = await fetch(S.base + path, o); if (!r.ok) return -1; return (await r.arrayBuffer()).byteLength; } catch (e) { return -2; }
+}
+async function diagnose() {
+  if (!S.base) setBase(); if (!S.base) { wst('Inserisci l\'indirizzo di WLED.', 'bad'); return; }
+  const out = [], bad = [];
+  try {
+    const info = await api('/json/info'), st = await api('/json/state');
+    out.push(`WLED ${info.ver} (${info.vid || ''}) · ${info.leds.count} LED` + (info.leds.matrix ? ` · MATRICE ${info.leds.matrix.w}×${info.leds.matrix.h}` : ' · 1D') + ` · RAM libera ${info.freeheap}`);
+    out.push(`Stato: acceso ${st.on ? 'sì' : 'NO'}, luminosità ${st.bri}, live ${st.live ? 'SÌ' : 'no'}, lor ${st.lor}, preset ${st.ps}, playlist ${st.pl}`);
+    if (!st.on) bad.push('WLED è spento');
+    if (!st.bri) bad.push('luminosità generale 0');
+    if (st.live) bad.push('WLED sta ricevendo dati live che coprono gli effetti');
+    const um = info.u || {}, m3 = um['Mappa 3D'];
+    out.push('Mappa 3D (usermod): ' + (m3 ? m3.join('') : 'riga assente: il firmware con map3d non è installato?'));
+    if (!m3) bad.push('nel firmware non c\'è l\'usermod map3d');
+    else if (String(m3.join('')).includes('non trovato')) bad.push('map3d.bin non è stato caricato');
+    out.push(`File: map3d.bin ${await fileSize('/map3d.bin')} byte, ledmap.json ${await fileSize('/ledmap.json')} byte (-1 = assente)`);
+    const fxNames = S.fxNames || (S.fxNames = await api('/json/eff').catch(() => null));
+    for (const g of st.seg || []) {
+      const name = fxNames && fxNames[g.fx] ? fxNames[g.fx] : 'effetto ' + g.fx;
+      out.push(`Segmento ${g.id}: LED ${g.start}–${g.stop - 1}` + (g.startY != null ? ` × righe ${g.startY}–${g.stopY - 1}` : '') + ` · ${g.on ? 'acceso' : 'SPENTO'} · lum. ${g.bri} · ${g.frz ? 'CONGELATO' : 'non congelato'} · ${name}`);
+      if (!g.on) bad.push(`segmento ${g.id} spento`);
+      if (g.frz) bad.push(`segmento ${g.id} congelato: gli effetti non vengono disegnati`);
+      if (!g.bri) bad.push(`segmento ${g.id} con luminosità 0`);
+      if (info.leds.matrix && (g.stopY - g.startY) <= 1) bad.push(`segmento ${g.id} è una sola riga della matrice`);
+    }
+    if (!(st.seg || []).length) bad.push('nessun segmento');
+  } catch (e) { bad.push('WLED non risponde: ' + e.message); }
+  const txt = (bad.length ? 'PROBLEMI: ' + bad.join('; ') + '\n\n' : 'Nessun problema evidente.\n\n') + out.join('\n');
+  $('diag').hidden = false; $('diag').textContent = txt; $('bDiagCopy').hidden = false; S.diagTxt = txt;
+  wst(bad.length ? `Trovati ${bad.length} problemi (dettagli sotto).` + (bad.some(b => /congelato|spento|luminosità/.test(b)) ? ' Premi "Sblocca segmenti".' : '') : 'Diagnostica completata: nessun problema evidente.', bad.length ? 'bad' : 'ok');
+}
+async function unfreeze() {
+  if (!S.base) setBase();
+  try {
+    const st = await api('/json/state');
+    await api('/json/state', { on: true, bri: st.bri || 128, lor: 0, seg: (st.seg || []).map(g => ({ id: g.id, on: true, frz: false, bri: 255 })) });
+    await diagnose();
+  } catch (e) { wst('Errore: ' + e.message, 'bad'); }
+}
+$('bDiag').onclick = diagnose;
+$('bUnfreeze').onclick = unfreeze;
+$('bDiagCopy').onclick = async () => { try { await navigator.clipboard.writeText(S.diagTxt || ''); $('bDiagCopy').textContent = 'Copiato'; } catch (e) { $('bDiagCopy').textContent = 'Copia non riuscita'; } setTimeout(() => $('bDiagCopy').textContent = 'Copia diagnostica', 1800); };
 $('bSeg2D').onclick = async () => { try { await setup2D(); wst('Segmento 2D impostato su tutta la matrice. Se usi un preset di avvio, salvalo di nuovo con questo segmento.', 'ok'); } catch (e) { wst('Errore: ' + e.message, 'bad'); } };
 $('bLm').onclick = () => { if (G) download('ledmap.json', ledmapJson(), 'application/json'); };
 $('bBin').onclick = () => { if (G) download('map3d.bin', map3dBin(), 'application/octet-stream'); };
